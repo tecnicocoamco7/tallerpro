@@ -1113,6 +1113,7 @@ function Clientes({ setModulo }) {
 
 function ClienteDetalle({ cliente: c, onEdit }) {
   const { equipos, estadosEquipo, esAdmin, user } = useApp();
+  const [importar, setImportar] = useState(false);
   const eqsCliente = equipos.filter(e=>e.clienteId===c.id);
   const esA = user.rol==="admin";
 
@@ -1176,7 +1177,207 @@ function ClienteDetalle({ cliente: c, onEdit }) {
         <Badge color={est.color} sm>{est.label}</Badge>
       </div>;
     })}
-    {esA&&<div style={{marginTop:16}}><Btn variant="secondary" sm onClick={onEdit}>✏️ Editar cliente</Btn></div>}
+    {esA&&<div style={{marginTop:16,display:"flex",gap:8,flexWrap:"wrap"}}>
+      <Btn variant="secondary" sm onClick={onEdit}>✏️ Editar cliente</Btn>
+      <Btn variant="secondary" sm onClick={()=>setImportar(true)}>📥 Importar montacargas desde Excel</Btn>
+    </div>}
+    {importar&&<Modal title={`Importar montacargas eléctricos — ${c.nombre}`} onClose={()=>setImportar(false)} wide>
+      <ImportarEquiposExcel cliente={c} onClose={()=>setImportar(false)}/>
+    </Modal>}
+  </div>;
+}
+
+function ImportarEquiposExcel({ cliente, onClose }) {
+  const { equipos, setEquipos, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, addLog, user } = useApp();
+  const [filas, setFilas] = useState(null);
+  const [errores, setErrores] = useState([]);
+  const [importando, setImportando] = useState(false);
+  const [resultado, setResultado] = useState(null);
+
+  function normaliza(v) { return (v===undefined || v===null) ? "" : String(v).trim(); }
+
+  function buscaCol(row, ...nombres) {
+    for (const n of nombres) {
+      for (const k of Object.keys(row)) {
+        if (k.trim().toLowerCase() === n.toLowerCase()) return normaliza(row[k]);
+      }
+    }
+    return "";
+  }
+
+  async function descargarPlantilla() {
+    const XLSX = await import("xlsx");
+    const headers = ["Serie Montacargas","Marca Montacargas","Modelo Montacargas","Horómetro","Ubicación","Serie Batería","Marca Batería","Modelo Batería","Serie Cargador","Marca Cargador","Modelo Cargador"];
+    const ejemplo = ["MTC-001","Crown","FC4500","1250","Planta 1","BAT-001","Enersys","24V-600Ah","CAR-001","Enersys","Cargador 24V"];
+    const ws = XLSX.utils.aoa_to_sheet([headers, ejemplo]);
+    ws["!cols"] = headers.map(()=>({wch:20}));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Equipos");
+    XLSX.writeFile(wb, "plantilla_montacargas_electricos.xlsx");
+  }
+
+  function procesarFilas(filasCrudas) {
+    const seriesExistentes = new Set(equipos.map(e=>e.serie?.toLowerCase()).filter(Boolean));
+    const vistasEnArchivo = new Set();
+    const procesadas = [];
+    const errs = [];
+    filasCrudas.forEach((row, i) => {
+      const serieMtc = buscaCol(row, "Serie Montacargas", "Serie Montacarga", "Serie");
+      if (!serieMtc) return; // fila vacía, se ignora sin avisar
+      const n = i + 2; // fila real en el excel (la 1 es el encabezado)
+      const fila = {
+        n, serieMtc,
+        marcaMtc:  buscaCol(row, "Marca Montacargas", "Marca"),
+        modeloMtc: buscaCol(row, "Modelo Montacargas", "Modelo"),
+        horometro: buscaCol(row, "Horómetro", "Horometro"),
+        ubicacion: buscaCol(row, "Ubicación", "Ubicacion"),
+        serieBat:  buscaCol(row, "Serie Batería", "Serie Bateria"),
+        marcaBat:  buscaCol(row, "Marca Batería", "Marca Bateria"),
+        modeloBat: buscaCol(row, "Modelo Batería", "Modelo Bateria"),
+        serieCar:  buscaCol(row, "Serie Cargador"),
+        marcaCar:  buscaCol(row, "Marca Cargador"),
+        modeloCar: buscaCol(row, "Modelo Cargador"),
+      };
+      const claveMtc = serieMtc.toLowerCase();
+      if (seriesExistentes.has(claveMtc) || vistasEnArchivo.has(claveMtc)) {
+        errs.push(`Fila ${n}: la serie de montacargas "${serieMtc}" ya existe o está repetida — se omite.`);
+        return;
+      }
+      vistasEnArchivo.add(claveMtc);
+      if (fila.serieBat) {
+        const k = fila.serieBat.toLowerCase();
+        if (vistasEnArchivo.has(k)) errs.push(`Fila ${n}: la serie de batería "${fila.serieBat}" está repetida en el archivo.`);
+        vistasEnArchivo.add(k);
+      }
+      if (fila.serieCar) {
+        const k = fila.serieCar.toLowerCase();
+        if (vistasEnArchivo.has(k)) errs.push(`Fila ${n}: la serie de cargador "${fila.serieCar}" está repetida en el archivo.`);
+        vistasEnArchivo.add(k);
+      }
+      procesadas.push(fila);
+    });
+    setFilas(procesadas);
+    setErrores(errs);
+    setResultado(null);
+  }
+
+  function manejarArchivo(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const XLSX = await import("xlsx");
+        const data = new Uint8Array(ev.target.result);
+        const wb = XLSX.read(data, { type: "array" });
+        const hoja = wb.Sheets[wb.SheetNames[0]];
+        const filasCrudas = XLSX.utils.sheet_to_json(hoja, { defval: "" });
+        procesarFilas(filasCrudas);
+      } catch (err) {
+        setErrores([`No se pudo leer el archivo: ${err.message}`]);
+        setFilas(null);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = "";
+  }
+
+  function confirmarImportacion() {
+    if (!filas || filas.length === 0) return;
+    setImportando(true);
+    const hoy = new Date().toISOString().split("T")[0];
+    const estadoDefault = estadosEquipo[0]?.id || "operativo";
+    const nuevosEquipos = [];
+    const nuevasMarcas = { ...marcasPorTipo };
+    const nuevosModelos = { ...modelosPorTipo };
+    const nuevasUbicaciones = new Set(ubicaciones);
+
+    function registrar(tipo, marca, modelo, ubicacion) {
+      if (marca) { nuevasMarcas[tipo] = nuevasMarcas[tipo] ? [...nuevasMarcas[tipo]] : []; if (!nuevasMarcas[tipo].includes(marca)) nuevasMarcas[tipo].push(marca); }
+      if (modelo) { nuevosModelos[tipo] = nuevosModelos[tipo] ? [...nuevosModelos[tipo]] : []; if (!nuevosModelos[tipo].includes(modelo)) nuevosModelos[tipo].push(modelo); }
+      if (ubicacion) nuevasUbicaciones.add(ubicacion);
+    }
+
+    filas.forEach(fila => {
+      let bateriaId = null, cargadorId = null;
+      if (fila.serieBat) {
+        const existente = equipos.find(e => e.tipo === "Batería" && e.serie?.toLowerCase() === fila.serieBat.toLowerCase());
+        if (existente) { bateriaId = existente.id; }
+        else {
+          const nueva = { id: uid(), tipo: "Batería", marca: fila.marcaBat, modelo: fila.modeloBat, serie: fila.serieBat, horometro: "", clienteId: cliente.id, ubicacion: fila.ubicacion, estado: estadoDefault, observaciones: "", esElectrico: false, bateriaAsignadaId: null, cargadorAsignadoId: null, esperandoRepuestos: false, historialEstado: [], fechaIngreso: hoy };
+          nuevosEquipos.push(nueva);
+          bateriaId = nueva.id;
+          registrar("Batería", fila.marcaBat, fila.modeloBat, fila.ubicacion);
+        }
+      }
+      if (fila.serieCar) {
+        const existente = equipos.find(e => e.tipo === "Cargador" && e.serie?.toLowerCase() === fila.serieCar.toLowerCase());
+        if (existente) { cargadorId = existente.id; }
+        else {
+          const nuevo = { id: uid(), tipo: "Cargador", marca: fila.marcaCar, modelo: fila.modeloCar, serie: fila.serieCar, horometro: "", clienteId: cliente.id, ubicacion: fila.ubicacion, estado: estadoDefault, observaciones: "", esElectrico: false, bateriaAsignadaId: null, cargadorAsignadoId: null, esperandoRepuestos: false, historialEstado: [], fechaIngreso: hoy };
+          nuevosEquipos.push(nuevo);
+          cargadorId = nuevo.id;
+          registrar("Cargador", fila.marcaCar, fila.modeloCar, fila.ubicacion);
+        }
+      }
+      const mtc = { id: uid(), tipo: "Montacargas", marca: fila.marcaMtc, modelo: fila.modeloMtc, serie: fila.serieMtc, horometro: fila.horometro, clienteId: cliente.id, ubicacion: fila.ubicacion, estado: estadoDefault, observaciones: "", esElectrico: true, bateriaAsignadaId: bateriaId, cargadorAsignadoId: cargadorId, esperandoRepuestos: false, historialEstado: [], fechaIngreso: hoy };
+      nuevosEquipos.push(mtc);
+      registrar("Montacargas", fila.marcaMtc, fila.modeloMtc, fila.ubicacion);
+    });
+
+    setEquipos([...equipos, ...nuevosEquipos]);
+    setMarcasPorTipo(nuevasMarcas);
+    setModelosPorTipo(nuevosModelos);
+    setUbicaciones([...nuevasUbicaciones]);
+    addLog(`Importó ${filas.length} montacargas eléctricos (${nuevosEquipos.length} equipos en total) desde Excel para cliente ${cliente.nombre}`);
+    setResultado({ montacargas: filas.length, creados: nuevosEquipos.length });
+    setImportando(false);
+    setFilas(null);
+  }
+
+  return <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ fontFamily: "DM Sans,sans-serif", color: "#94a3b8", fontSize: 13, lineHeight: 1.6 }}>
+      Este importador es para <b>montacargas eléctricos</b>: cada fila carga un montacargas y, si completás las columnas de batería y/o cargador, esos equipos se crean (o se reutilizan si ya existe una serie igual) y quedan asignados automáticamente. Para otros tipos de equipo, por ahora seguí cargándolos manualmente.
+    </div>
+    <div><Btn variant="secondary" sm onClick={descargarPlantilla}>⬇️ Descargar plantilla Excel</Btn></div>
+    <Field label="Archivo Excel (.xlsx)"><input type="file" accept=".xlsx,.xls" onChange={manejarArchivo} style={iS} /></Field>
+
+    {errores.length > 0 && <div style={{ background: "#7c2d1233", border: "1px solid #f97316", borderRadius: 8, padding: "10px 12px" }}>
+      {errores.map((e, i) => <div key={i} style={{ fontFamily: "DM Sans,sans-serif", color: "#fdba74", fontSize: 12, marginBottom: 4 }}>⚠️ {e}</div>)}
+    </div>}
+
+    {filas && filas.length > 0 && !resultado && <>
+      <SecLabel>Vista previa ({filas.length} montacargas a crear)</SecLabel>
+      <div style={{ maxHeight: 280, overflowY: "auto", border: "1px solid #1e293b", borderRadius: 8 }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontFamily: "DM Sans,sans-serif", fontSize: 12 }}>
+          <thead>
+            <tr style={{ background: "#070d1a", color: "#64748b", textAlign: "left" }}>
+              <th style={{ padding: "6px 8px" }}>Montacargas</th>
+              <th style={{ padding: "6px 8px" }}>Batería</th>
+              <th style={{ padding: "6px 8px" }}>Cargador</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map((f, i) => (
+              <tr key={i} style={{ borderTop: "1px solid #1e293b" }}>
+                <td style={{ padding: "6px 8px", color: "#e2e8f0" }}>{f.marcaMtc} {f.modeloMtc} — <span style={{ color: "#f97316" }}>{f.serieMtc}</span></td>
+                <td style={{ padding: "6px 8px", color: "#e2e8f0" }}>{f.serieBat ? `${f.marcaBat} ${f.modeloBat} — ${f.serieBat}` : "—"}</td>
+                <td style={{ padding: "6px 8px", color: "#e2e8f0" }}>{f.serieCar ? `${f.marcaCar} ${f.modeloCar} — ${f.serieCar}` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        <Btn disabled={importando} onClick={confirmarImportacion}>{importando ? "Importando…" : `Confirmar e importar ${filas.length}`}</Btn>
+        <Btn variant="secondary" onClick={() => { setFilas(null); setErrores([]); }}>Cancelar</Btn>
+      </div>
+    </>}
+
+    {resultado && <div style={{ background: "#052e1633", border: "1px solid #22c55e", borderRadius: 8, padding: "12px 14px" }}>
+      <div style={{ fontFamily: "DM Sans,sans-serif", color: "#86efac", fontSize: 13 }}>✅ Se importaron {resultado.montacargas} montacargas ({resultado.creados} equipos en total, incluyendo baterías y cargadores nuevos).</div>
+      <div style={{ marginTop: 10 }}><Btn sm onClick={onClose}>Cerrar</Btn></div>
+    </div>}
   </div>;
 }
 
