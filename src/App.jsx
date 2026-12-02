@@ -1852,6 +1852,37 @@ export default function App() {
     });
     if(error) console.error("Error guardando en Supabase:", error);
   }
+  async function exportarCopia(){
+    const XLSX = await import("xlsx");
+    const cli = id => clientes.find(c=>c.id===id)?.nombre || "";
+    const eqSerie = id => equipos.find(e=>e.id===id)?.serie || "";
+    const usr = id => usuarios.find(u=>u.id===id)?.nombre || "";
+    const estLabel = id => estadosEquipo.find(e=>e.id===id)?.label || id || "";
+    const hojaClientes = clientes.map(c=>({ID:c.id,Nombre:c.nombre,Etiqueta:c.etiqueta||"","Día de corte":c.diaCorteMes||"",Contacto:c.contacto||"",Correo:c.correo||"",Teléfono:c.telefono||"",Dirección:c.direccion||"",Observaciones:c.observaciones||""}));
+    const hojaEquipos = equipos.map(e=>({ID:e.id,Tipo:e.tipo,Marca:e.marca||"",Modelo:e.modelo||"",Serie:e.serie||"",Cliente:cli(e.clienteId),Ubicación:e.ubicacion||"",Horómetro:e.horometro||"",Estado:estLabel(e.estado),"Esperando repuestos":e.esperandoRepuestos?"Sí":"","Es eléctrico":e.esElectrico?"Sí":"","Serie batería asignada":eqSerie(e.bateriaAsignadaId),"Serie cargador asignado":eqSerie(e.cargadorAsignadoId),"Fecha ingreso":e.fechaIngreso||"",Observaciones:e.observaciones||""}));
+    const hojaOT = ordenesTrabajos.map(o=>({ID:o.id,Título:o.titulo,Estado:o.estado,Prioridad:o.prioridad,Fecha:o.fecha||"","Fecha cierre":o.fechaCierre||"",Cliente:cli(o.clienteId),"Serie equipo":eqSerie(o.equipoId),Horómetro:o.horometro||"",Técnico:usr(o.tecnicoId),"Creada por":usr(o.creadoPor),Descripción:o.descripcion||"",Comentarios:(o.comentarios||[]).map(c=>`[${c.fecha?.slice(0,16).replace("T"," ")}] ${c.autor}: ${c.texto}`).join("\n")}));
+    const hojaHist = [];
+    equipos.forEach(e=>(e.historialEstado||[]).forEach(h=>hojaHist.push({"Serie equipo":e.serie,Cliente:cli(e.clienteId),Estado:estLabel(h.estado),Fecha:h.fecha})));
+    const maxL = Math.max(1,...Object.values(modelosPorTipo).map(a=>a.length),...Object.values(marcasPorTipo).map(a=>a.length),ubicaciones.length);
+    const hojaListas = [];
+    Object.keys({...modelosPorTipo,...marcasPorTipo}).forEach(t=>{
+      (marcasPorTipo[t]||[]).forEach(m=>hojaListas.push({Lista:`Marcas de ${t}`,Valor:m}));
+      (modelosPorTipo[t]||[]).forEach(m=>hojaListas.push({Lista:`Modelos de ${t}`,Valor:m}));
+    });
+    ubicaciones.forEach(u=>hojaListas.push({Lista:"Ubicaciones",Valor:u}));
+    const wb = XLSX.utils.book_new();
+    const add = (nombre, filas) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.length?filas:[{}]), nombre);
+    add("Clientes", hojaClientes); add("Equipos", hojaEquipos); add("Ordenes de trabajo", hojaOT); add("Historial estados", hojaHist); add("Listas", hojaListas);
+    const fecha = new Date().toISOString().slice(0,10);
+    XLSX.writeFile(wb, `TallerPro_copia_${fecha}.xlsx`);
+    // copia completa (para restaurar exactamente en el futuro)
+    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente }, null, 2);
+    const blob = new Blob([json], {type:"application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `TallerPro_copia_${fecha}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+    addLog("Descargó copia de seguridad");
+  }
   async function handleLogout(){
     // Guardar de una vez antes de cerrar sesión, para no perder cambios recientes
     // que todavía no llegaron a guardarse por el pequeño retraso normal del autoguardado.
@@ -1930,6 +1961,7 @@ export default function App() {
         <nav style={{flex:1,padding:"0 10px",overflowY:"auto"}}>{MODULOS.map(m=><NavBtn key={m.id} m={m}/>)}</nav>
         <div style={{padding:"16px 18px",borderTop:"1px solid #1e293b"}}>
           <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:8}}><span style={{color:"#f97316",fontWeight:700}}>@{user.usuario}</span> · {ROLES[user.rol]}</div>
+          {user.rol==="admin"&&<div style={{marginBottom:8}}><Btn variant="secondary" sm full onClick={exportarCopia}>💾 Descargar copia</Btn></div>}
           <Btn variant="secondary" sm full onClick={handleLogout}>Cerrar sesión</Btn>
         </div>
       </aside>
