@@ -39,6 +39,10 @@ const PRIORIDADES = [
   { id:"media", label:"Media", color:"#f59e0b" },
   { id:"baja",  label:"Baja",  color:"#22c55e" },
 ];
+const TIPOS_MANT = [
+  { id:"preventivo", label:"Preventivo", color:"#22c55e" },
+  { id:"correctivo", label:"Correctivo", color:"#ef4444" },
+];
 const ESTADOS_SEED = [
   { id:"operativo",           label:"Operativo",           color:"#22c55e" },
   { id:"inoperativo",         label:"Inoperativo",         color:"#ef4444" },
@@ -190,6 +194,9 @@ function OTForm({ data, equipos, clientes, usuarios, onSave, onCancel }) {
       <Field label="Prioridad" half>
         <Sel value={f.prioridad} onChange={e=>set("prioridad",e.target.value)} options={PRIORIDADES.map(p=>({v:p.id,l:p.label}))}/>
       </Field>
+      <Field label="Tipo de mantenimiento" half>
+        <Sel value={f.tipoMantenimiento||"correctivo"} onChange={e=>set("tipoMantenimiento",e.target.value)} options={TIPOS_MANT.map(t=>({v:t.id,l:t.label}))}/>
+      </Field>
       <Field label="Horómetro actual (h)" half>
         <Input value={f.horometro||""} onChange={e=>set("horometro",e.target.value)} type="number" placeholder="Opcional"/>
       </Field>
@@ -197,7 +204,7 @@ function OTForm({ data, equipos, clientes, usuarios, onSave, onCancel }) {
         <Input value={f.descripcion} onChange={e=>set("descripcion",e.target.value)} textarea placeholder="Describe detalladamente el trabajo a realizar, síntomas, observaciones..."/>
       </Field>
       <div style={{ display:"flex", gap:10, width:"100%", marginTop:4 }}>
-        <Btn onClick={()=>{ if(!f.titulo.trim()){alert("Escribe un título.");return;} onSave(f); }}>Guardar OT</Btn>
+        <Btn onClick={()=>{ if(!f.titulo.trim()){alert("Escribe un título.");return;} onSave({...f, tipoMantenimiento:f.tipoMantenimiento||"correctivo"}); }}>Guardar OT</Btn>
         <Btn variant="secondary" onClick={onCancel}>Cancelar</Btn>
       </div>
     </div>
@@ -282,7 +289,7 @@ function OTDetalle({ ot, onClose }) {
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginBottom:16 }}>
-        {[["Equipo",eq?`${eq.marca} ${eq.modelo}`:"—"],["Serie",eq?.serie||"—"],["Cliente",cli?.nombre||"—"],["Técnico",tec?.nombre||"Sin asignar"],["Horómetro",ot.horometro?`${ot.horometro} h`:"—"],["Creado por",creador?.nombre||"—"],["Abierta",fmtDT(ot.fecha)],["Cerrada",ot.fechaCierre?fmtDT(ot.fechaCierre):"—"]].map(([l,v])=>(
+        {[["Equipo",eq?`${eq.marca} ${eq.modelo}`:"—"],["Serie",eq?.serie||"—"],["Cliente",cli?.nombre||"—"],["Técnico",tec?.nombre||"Sin asignar"],["Tipo",TIPOS_MANT.find(t=>t.id===ot.tipoMantenimiento)?.label||"Sin clasificar"],["Horómetro",ot.horometro?`${ot.horometro} h`:"—"],["Creado por",creador?.nombre||"—"],["Abierta",fmtDT(ot.fecha)],["Cerrada",ot.fechaCierre?fmtDT(ot.fechaCierre):"—"]].map(([l,v])=>(
           <div key={l} style={{ padding:"8px 0", borderBottom:"1px solid #1e293b" }}>
             <div style={{ fontFamily:"DM Sans,sans-serif", color:"#64748b", fontSize:11, fontWeight:600, textTransform:"uppercase" }}>{l}</div>
             <div style={{ fontFamily:"DM Sans,sans-serif", color:"#e2e8f0", fontSize:13, marginTop:2 }}>{v}</div>
@@ -547,7 +554,7 @@ function OrdenesTrabajo({ setModulo }) {
 
   return (
     <div>
-      <PageHeader title="Órdenes de Trabajo" sub={`${ordenesTrabajos.filter(o=>o.estado==="abierta").length} abiertas`} onBack={()=>setModulo("dashboard")} action={esAdmin&&<Btn onClick={()=>setForm({titulo:"",descripcion:"",equipoId:null,clienteId:"",tecnicoId:"",prioridad:"media",horometro:""})}>+ Nueva OT</Btn>}/>
+      <PageHeader title="Órdenes de Trabajo" sub={`${ordenesTrabajos.filter(o=>o.estado==="abierta").length} abiertas`} onBack={()=>setModulo("dashboard")} action={esAdmin&&<Btn onClick={()=>setForm({titulo:"",descripcion:"",equipoId:null,clienteId:"",tecnicoId:"",prioridad:"media",tipoMantenimiento:"correctivo",horometro:""})}>+ Nueva OT</Btn>}/>
 
       <Card style={{marginBottom:20,padding:"14px 16px"}}>
         <div style={{display:"flex",flexWrap:"wrap",gap:14,alignItems:"center"}}>
@@ -593,6 +600,7 @@ function OrdenesTrabajo({ setModulo }) {
                   {notifNoVista&&<Dot/>}
                   <Badge color={ot.estado==="abierta"?"#f97316":"#22c55e"} sm>{ot.estado==="abierta"?"Abierta":"Cerrada"}</Badge>
                   <Badge color={pri?.color||"#64748b"} sm>{pri?.label}</Badge>
+                  {ot.tipoMantenimiento&&<Badge color={TIPOS_MANT.find(t=>t.id===ot.tipoMantenimiento)?.color||"#64748b"} sm>{TIPOS_MANT.find(t=>t.id===ot.tipoMantenimiento)?.label}</Badge>}
                   <Badge color={dias>=30?"#ef4444":dias>=7?"#f59e0b":"#22c55e"} sm>{dias}d</Badge>
                 </div>
                 <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:12,display:"flex",flexWrap:"wrap",gap:"3px 12px"}}>
@@ -942,7 +950,7 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
 
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
       <div style={{fontFamily:"Syne,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:16}}>Órdenes de Trabajo ({otEq.length})</div>
-      {esAdmin&&<Btn sm onClick={()=>setFormOT({titulo:"",descripcion:"",tecnicoId:"",prioridad:"media",clienteId:eq.clienteId,equipoId:eq.id,horometro:eq.horometro||""})}>+ Nueva OT</Btn>}
+      {esAdmin&&<Btn sm onClick={()=>setFormOT({titulo:"",descripcion:"",tecnicoId:"",prioridad:"media",clienteId:eq.clienteId,equipoId:eq.id,tipoMantenimiento:"correctivo",horometro:eq.horometro||""})}>+ Nueva OT</Btn>}
     </div>
     {otEq.length===0&&<EmptyState msg="Sin OT para este equipo."/>}
     {otEq.map(ot=>{
@@ -1003,6 +1011,7 @@ function EquipoForm({ data, equipos, clientes, tiposEquipo, estadosEquipo, model
     </Field>
     <Field label="Número de serie"><Input value={f.serie} onChange={e=>set("serie",e.target.value)} placeholder="CRW-2024-001"/></Field>
     <Field label="Horómetro (h)" half><Input value={f.horometro} onChange={e=>set("horometro",e.target.value)} type="number" placeholder="Opcional"/></Field>
+    <Field label="Preventivo cada (h)" half><Input value={f.frecuenciaMant||""} onChange={e=>set("frecuenciaMant",e.target.value)} type="number" placeholder="Ej: 250 o 500"/></Field>
     <Field label="Cliente" half><Sel value={f.clienteId||""} onChange={e=>set("clienteId",Number(e.target.value))} options={[{v:"",l:"— Sin cliente —"},...clientesOrdenados.map(c=>({v:c.id,l:c.nombre}))]}/></Field>
     <Field label="Ubicación" half>
       <div style={{display:"flex",gap:6}}>
@@ -1381,6 +1390,167 @@ function ImportarEquiposExcel({ cliente, onClose }) {
   </div>;
 }
 
+
+// ── TABLERO DE MANTENIMIENTO ──────────────────────────────────────────────────
+function Mantenimiento({ setModulo }) {
+  const { ordenesTrabajos, equipos, clientes, usuarios } = useApp();
+  const [rango, setRango] = useState("30");
+  const [clienteF, setClienteF] = useState("todos");
+  const num = v => { const n = parseFloat(String(v??"").replace(",",".")); return isNaN(n) ? null : n; };
+  const key = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const hoy = new Date();
+  const desde = rango==="7" ? new Date(hoy.getTime()-7*86400000)
+              : rango==="30" ? new Date(hoy.getTime()-30*86400000)
+              : rango==="anio" ? new Date(hoy.getFullYear(),0,1) : new Date(2000,0,1);
+  const ots = ordenesTrabajos.filter(o=>o.fecha && new Date(o.fecha)>=desde && (clienteF==="todos"||String(o.clienteId)===clienteF));
+  const prev = ots.filter(o=>o.tipoMantenimiento==="preventivo").length;
+  const corr = ots.filter(o=>o.tipoMantenimiento==="correctivo").length;
+  const sinTipo = ots.length-prev-corr;
+  const pctPrev = prev+corr>0 ? Math.round(prev/(prev+corr)*100) : 0;
+  const abiertas = ots.filter(o=>o.estado==="abierta").length;
+  const eqsReales = equipos.filter(e=>e.tipo!=="Batería"&&e.tipo!=="Cargador");
+  const inoperativos = eqsReales.filter(e=>e.estado!=="operativo").length;
+
+  // Serie de tiempo: diaria para 7/30 días, mensual para año/todo
+  const mensual = rango==="anio"||rango==="todo";
+  const buckets = {};
+  ots.forEach(o=>{
+    const d=new Date(o.fecha); const k = mensual ? key(d).slice(0,7) : key(d);
+    if(!buckets[k]) buckets[k]={p:0,c:0,s:0};
+    if(o.tipoMantenimiento==="preventivo") buckets[k].p++; else if(o.tipoMantenimiento==="correctivo") buckets[k].c++; else buckets[k].s++;
+  });
+  let claves;
+  if(mensual){ claves = Object.keys(buckets).sort(); }
+  else { const n=rango==="7"?7:30; claves=[]; for(let i=n;i>=0;i--) claves.push(key(new Date(hoy.getTime()-i*86400000))); }
+  const maxB = Math.max(1,...claves.map(k=>{const b=buckets[k]||{p:0,c:0,s:0};return b.p+b.c+b.s;}));
+
+  // Reportes por equipo
+  const porEquipo = {};
+  ots.forEach(o=>{ if(!o.equipoId) return; const b=porEquipo[o.equipoId]||(porEquipo[o.equipoId]={n:0,c:0,p:0}); b.n++; if(o.tipoMantenimiento==="correctivo") b.c++; if(o.tipoMantenimiento==="preventivo") b.p++; });
+  const topEquipos = Object.entries(porEquipo).map(([id,b])=>({eq:equipos.find(e=>String(e.id)===id),...b})).filter(x=>x.eq).sort((a,b)=>b.n-a.n).slice(0,10);
+  const maxEq = Math.max(1,...topEquipos.map(x=>x.n));
+
+  // Por técnico
+  const porTec = {};
+  ots.forEach(o=>{ const k=o.tecnicoId||"sin"; porTec[k]=(porTec[k]||0)+1; });
+  const tecList = Object.entries(porTec).map(([id,n])=>({nombre:id==="sin"?"Sin asignar":(usuarios.find(u=>String(u.id)===id)?.nombre||"—"),n})).sort((a,b)=>b.n-a.n);
+  const maxTec = Math.max(1,...tecList.map(t=>t.n));
+
+  // Control de preventivos (todas las OT cerradas, sin importar el rango)
+  const control = eqsReales.filter(e=>num(e.frecuenciaMant)>0).map(e=>{
+    const freq = num(e.frecuenciaMant);
+    const hechos = ordenesTrabajos.filter(o=>o.equipoId===e.id && o.tipoMantenimiento==="preventivo" && o.estado==="cerrada" && num(o.horometro)!==null)
+      .sort((a,b)=>new Date(b.fechaCierre||b.fecha)-new Date(a.fechaCierre||a.fecha));
+    const actual = num(e.horometro);
+    if(!hechos.length || actual===null) return { eq:e, freq, estado:"SIN DATOS", restante:null, ultimo:hechos[0] };
+    const horasUlt = num(hechos[0].horometro);
+    const restante = horasUlt+freq-actual;
+    const estado = restante<=0 ? "REALIZAR" : restante<=freq*0.2 ? "PRÓXIMO" : "AL DÍA";
+    return { eq:e, freq, estado, restante, proximo:horasUlt+freq, actual, ultimo:hechos[0] };
+  }).sort((a,b)=>(a.restante??1e9)-(b.restante??1e9));
+  const colorEst = { "REALIZAR":"#ef4444", "PRÓXIMO":"#f59e0b", "AL DÍA":"#22c55e", "SIN DATOS":"#64748b" };
+  const cnt = e => control.filter(c=>c.estado===e).length;
+
+  const kpi = (label,valor,color,sub)=><Card style={{padding:"14px 16px"}}>
+    <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{label}</div>
+    <div style={{fontFamily:"Syne,sans-serif",fontSize:28,fontWeight:800,color,marginTop:4}}>{valor}</div>
+    {sub&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b"}}>{sub}</div>}
+  </Card>;
+  const pill = (v,l)=><button key={v} onClick={()=>setRango(v)} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const barra = (n,max,color)=><div style={{flex:1,height:8,background:"#0d1525",borderRadius:4}}><div style={{width:`${Math.round(n/max*100)}%`,height:"100%",background:color,borderRadius:4}}/></div>;
+
+  return <div>
+    <PageHeader title="Tablero de Mantenimiento" sub={`${ots.length} órdenes en el período`} onBack={()=>setModulo("dashboard")}/>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:16}}>
+      {pill("7","7 días")}{pill("30","30 días")}{pill("anio","Este año")}{pill("todo","Todo")}
+      <select style={{...iS,width:"auto",padding:"4px 10px",fontSize:12}} value={clienteF} onChange={e=>setClienteF(e.target.value)}>
+        <option value="todos">Todos los clientes</option>
+        {[...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"})).map(c=><option key={c.id} value={String(c.id)}>{c.nombre}</option>)}
+      </select>
+    </div>
+
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12,marginBottom:20}}>
+      {kpi("Órdenes",ots.length,"#3b82f6",`${abiertas} abiertas`)}
+      {kpi("Preventivos",prev,"#22c55e",`${pctPrev}% del total clasificado`)}
+      {kpi("Correctivos",corr,"#ef4444")}
+      {kpi("Sin clasificar",sinTipo,"#64748b","OT sin tipo de mantenimiento")}
+      {kpi("Equipos inoperativos",inoperativos,"#f59e0b",`de ${eqsReales.length} equipos`)}
+    </div>
+
+    <SecLabel>Servicios {mensual?"por mes":"por día"}</SecLabel>
+    <Card style={{marginBottom:20,padding:"14px 16px"}}>
+      {claves.length===0?<EmptyState msg="Sin órdenes en este período."/>:
+      <div style={{display:"flex",alignItems:"flex-end",gap:mensual?10:3,height:150,overflowX:"auto"}}>
+        {claves.map(k=>{const b=buckets[k]||{p:0,c:0,s:0};const t=b.p+b.c+b.s;const h=v=>Math.round(v/maxB*110);
+          return <div key={k} title={`${k}: ${b.p} preventivos, ${b.c} correctivos, ${b.s} sin clasificar`} style={{flex:"1 0 "+(mensual?"36px":"12px"),display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"flex-end",height:"100%"}}>
+            {t>0&&<div style={{fontSize:10,color:"#94a3b8",marginBottom:2}}>{t}</div>}
+            <div style={{width:"100%",display:"flex",flexDirection:"column-reverse"}}>
+              <div style={{height:h(b.p),background:"#22c55e"}}/><div style={{height:h(b.c),background:"#ef4444"}}/><div style={{height:h(b.s),background:"#64748b"}}/>
+            </div>
+            <div style={{fontSize:9,color:"#475569",marginTop:3,whiteSpace:"nowrap"}}>{mensual?k:k.slice(8)}</div>
+          </div>;})}
+      </div>}
+      <div style={{display:"flex",gap:14,marginTop:10,fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b"}}>
+        <span><span style={{color:"#22c55e"}}>■</span> Preventivo</span><span><span style={{color:"#ef4444"}}>■</span> Correctivo</span><span><span style={{color:"#64748b"}}>■</span> Sin clasificar</span>
+      </div>
+    </Card>
+
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:16,marginBottom:20}}>
+      <div>
+        <SecLabel>Equipos con más reportes (top 10)</SecLabel>
+        <Card style={{padding:"12px 16px"}}>
+          {topEquipos.length===0?<EmptyState msg="Sin datos."/>:topEquipos.map(x=>(
+            <div key={x.eq.id} style={{marginBottom:10}}>
+              <div style={{display:"flex",justifyContent:"space-between",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
+                <span><b style={{color:"#f97316"}}>{x.eq.serie}</b> · {x.eq.marca} {x.eq.modelo}</span><span>{x.n} <span style={{color:"#64748b"}}>({x.c} corr.)</span></span>
+              </div>
+              <div style={{display:"flex",marginTop:3}}>{barra(x.n,maxEq,"#3b82f6")}</div>
+            </div>))}
+        </Card>
+      </div>
+      <div>
+        <SecLabel>Órdenes por técnico</SecLabel>
+        <Card style={{padding:"12px 16px"}}>
+          {tecList.length===0?<EmptyState msg="Sin datos."/>:tecList.map(t=>(
+            <div key={t.nombre} style={{marginBottom:10}}>
+              <div style={{display:"flex",justifyContent:"space-between",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}><span>{t.nombre}</span><span>{t.n}</span></div>
+              <div style={{display:"flex",marginTop:3}}>{barra(t.n,maxTec,"#8b5cf6")}</div>
+            </div>))}
+        </Card>
+      </div>
+    </div>
+
+    <SecLabel>Control de mantenimientos preventivos</SecLabel>
+    <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:10,lineHeight:1.5}}>
+      Se calcula con la frecuencia que cargues en cada equipo (campo "Preventivo cada (h)") y el horómetro de la última OT preventiva <b>cerrada</b>. El horómetro actual es el del equipo (se actualiza con cada OT).
+    </div>
+    {control.length===0?<EmptyState msg='Ningún equipo tiene frecuencia de preventivo cargada todavía. Editá un equipo y completá "Preventivo cada (h)".'/>:<>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
+        {["REALIZAR","PRÓXIMO","AL DÍA","SIN DATOS"].map(e=><Badge key={e} color={colorEst[e]}>{e}: {cnt(e)}</Badge>)}
+      </div>
+      <Card style={{padding:0,overflowX:"auto"}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontFamily:"DM Sans,sans-serif",fontSize:12,minWidth:640}}>
+          <thead><tr style={{background:"#070d1a",color:"#64748b",textAlign:"left"}}>
+            {["Serie","Equipo","Cliente","Cada (h)","Horas actual","Próximo (h)","Restan (h)","Último prev.","Estado"].map(h=><th key={h} style={{padding:"8px 10px",fontWeight:700,whiteSpace:"nowrap"}}>{h}</th>)}
+          </tr></thead>
+          <tbody>{control.map(c=>(
+            <tr key={c.eq.id} style={{borderTop:"1px solid #1e293b",color:"#e2e8f0"}}>
+              <td style={{padding:"8px 10px",color:"#f97316",fontWeight:700}}>{c.eq.serie}</td>
+              <td style={{padding:"8px 10px"}}>{c.eq.marca} {c.eq.modelo}</td>
+              <td style={{padding:"8px 10px"}}>{clientes.find(x=>x.id===c.eq.clienteId)?.nombre||"—"}</td>
+              <td style={{padding:"8px 10px"}}>{c.freq}</td>
+              <td style={{padding:"8px 10px"}}>{c.actual??"—"}</td>
+              <td style={{padding:"8px 10px"}}>{c.proximo!=null?Math.round(c.proximo*10)/10:"—"}</td>
+              <td style={{padding:"8px 10px",color:colorEst[c.estado],fontWeight:700}}>{c.restante!=null?Math.round(c.restante*10)/10:"—"}</td>
+              <td style={{padding:"8px 10px"}}>{c.ultimo?fmt(c.ultimo.fechaCierre||c.ultimo.fecha):"—"}</td>
+              <td style={{padding:"8px 10px"}}><Badge color={colorEst[c.estado]} sm>{c.estado}</Badge></td>
+            </tr>))}</tbody>
+        </table>
+      </Card>
+    </>}
+  </div>;
+}
+
 // ── OPERATIVIDAD ──────────────────────────────────────────────────────────────
 function Operatividad({ setModulo }) {
   const { clientes, equipos, estadosEquipo } = useApp();
@@ -1666,6 +1836,7 @@ function Login() {
 const MODULOS = [
   { id:"dashboard",    icon:"◉",  label:"Dashboard"          },
   { id:"ordenes",      icon:"📌", label:"Órdenes de Trabajo" },
+  { id:"mantenimiento",icon:"🛠", label:"Mantenimiento"      },
   { id:"equipos",      icon:"🏗", label:"Equipos"            },
   { id:"clientes",     icon:"👥", label:"Clientes"           },
   { id:"operatividad", icon:"📊", label:"Operatividad"       },
@@ -1931,6 +2102,7 @@ export default function App() {
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
     ordenes:      <OrdenesTrabajo setModulo={setModulo}/>,
+    mantenimiento:<Mantenimiento setModulo={setModulo}/>,
     equipos:      <Equipos      setModulo={setModulo}/>,
     clientes:     <Clientes     setModulo={setModulo}/>,
     operatividad: <Operatividad setModulo={setModulo}/>,
