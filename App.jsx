@@ -3,7 +3,8 @@ import { supabase, STATE_TABLE, STATE_ROW_ID } from "./supabaseClient";
 
 const AppCtx = createContext(null);
 const useApp = () => useContext(AppCtx);
-const uid = () => Date.now() + Math.floor(Math.random() * 9999);
+let _uidN = 0;
+const uid = () => Date.now() * 1000 + (_uidN++ % 1000);
 const fmt = (f) => f ? new Date(f).toLocaleDateString("es", { day:"2-digit", month:"short", year:"numeric" }) : "—";
 const fmtDT = (f) => f ? new Date(f).toLocaleString("es", { day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit" }) : "—";
 const diasDesde = (fecha) => Math.floor((Date.now() - new Date(fecha)) / 86400000);
@@ -46,8 +47,10 @@ const TIPOS_MANT = [
 // ── VERSIONES ─────────────────────────────────────────────────────────────────
 // Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
 // al principio de CHANGELOG.
-const APP_VERSION = "0.5.0";
+const APP_VERSION = "0.7.0";
 const CHANGELOG = [
+  { v:"0.7.0", fecha:"2026-12-03", cambios:["Control de llantas: detecta los cambios de llanta en los reportes de DocuWare y calcula horas de uso, % consumido y descuento por vida útil","Lista de cambios con lado sin especificar para aclarar con un clic","Catálogo de vidas útiles (se puede importar del Excel) y costos por modelo","Descarga en Excel del control de llantas"] },
+  { v:"0.6.0", fecha:"2026-12-03", cambios:["Control de preventivos calculado con los reportes importados de DocuWare","Comparación con el período anterior y navegación hacia atrás para usar reportes antiguos","Crear equipos automáticamente a partir de las series de los reportes","Corrección: identificadores únicos en importaciones masivas"] },
   { v:"0.5.0", fecha:"2026-12-02", cambios:["Importar reportes de DocuWare (Excel o CSV) en el tablero de Mantenimiento","Análisis de reportes: fallas por modelo, causas, inspectores, preventivo vs correctivo","Sistema de versiones"] },
   { v:"0.4.0", fecha:"2026-12-01", cambios:["Tablero de Mantenimiento con gráficos y control de preventivos","Tipo de mantenimiento (preventivo/correctivo) en las OT","Período de facturación por cliente (día de corte)","Frecuencia de preventivo (horas) por equipo"] },
   { v:"0.3.0", fecha:"2026-11-30", cambios:["Botón Descargar copia de seguridad (Excel + JSON)","Importar montacargas eléctricos desde Excel en el perfil del cliente","Protecciones para que no se borren los datos por errores de conexión"] },
@@ -1429,16 +1432,24 @@ function Mantenimiento({ setModulo }) {
   const clienteSel = clienteF==="todos" ? null : clientes.find(c=>String(c.id)===clienteF);
   const corte = clienteSel ? Math.min(31, Math.max(1, Number(clienteSel.diaCorteMes)||1)) : null;
   const usaFact = rango==="fact" && !!clienteSel;
-  let desde, hasta = new Date(hoy.getFullYear()+5,0,1);
+  let desde, hasta, desdePrev=null, hastaPrev=null;
   if (usaFact) {
     let mBase = hoy.getDate()>=corte ? hoy.getMonth() : hoy.getMonth()-1;
     mBase -= offsetFact;
     desde = new Date(hoy.getFullYear(), mBase, corte);
     hasta = new Date(hoy.getFullYear(), mBase+1, corte);
+    desdePrev = new Date(hoy.getFullYear(), mBase-1, corte); hastaPrev = desde;
+  } else if (rango==="anio") {
+    const yr = hoy.getFullYear()-offsetFact;
+    desde = new Date(yr,0,1); hasta = new Date(yr+1,0,1);
+    desdePrev = new Date(yr-1,0,1); hastaPrev = desde;
+  } else if (rango==="todo") {
+    desde = new Date(2000,0,1); hasta = new Date(hoy.getFullYear()+5,0,1);
   } else {
-    desde = rango==="7" ? new Date(hoy.getTime()-7*86400000)
-          : rango==="anio" ? new Date(hoy.getFullYear(),0,1)
-          : rango==="todo" ? new Date(2000,0,1) : new Date(hoy.getTime()-30*86400000);
+    const len = rango==="7" ? 7 : 30;
+    hasta = new Date(hoy.getFullYear(),hoy.getMonth(),hoy.getDate()+1-offsetFact*len);
+    desde = new Date(hasta.getFullYear(),hasta.getMonth(),hasta.getDate()-len);
+    desdePrev = new Date(desde.getFullYear(),desde.getMonth(),desde.getDate()-len); hastaPrev = desde;
   }
   const ots = ordenesTrabajos.filter(o=>o.fecha && new Date(o.fecha)>=desde && new Date(o.fecha)<hasta && (clienteF==="todos"||String(o.clienteId)===clienteF));
   const prev = ots.filter(o=>o.tipoMantenimiento==="preventivo").length;
@@ -1459,8 +1470,7 @@ function Mantenimiento({ setModulo }) {
   });
   let claves;
   if(mensual){ claves = Object.keys(buckets).sort(); }
-  else if(usaFact){ claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
-  else { const n=rango==="7"?7:30; claves=[]; for(let i=n;i>=0;i--) claves.push(key(new Date(hoy.getTime()-i*86400000))); }
+  else { claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
   const maxB = Math.max(1,...claves.map(k=>{const b=buckets[k]||{p:0,c:0,s:0};return b.p+b.c+b.s;}));
 
   // Reportes por equipo
@@ -1475,17 +1485,26 @@ function Mantenimiento({ setModulo }) {
   const tecList = Object.entries(porTec).map(([id,n])=>({nombre:id==="sin"?"Sin asignar":(usuarios.find(u=>String(u.id)===id)?.nombre||"—"),n})).sort((a,b)=>b.n-a.n);
   const maxTec = Math.max(1,...tecList.map(t=>t.n));
 
-  // Control de preventivos (todas las OT cerradas, sin importar el rango)
+  // Control de preventivos: usa el último preventivo registrado, ya sea un reporte importado
+  // de DocuWare (por número de serie) o una OT preventiva cerrada con horómetro.
+  const aClave = iso => key(new Date(iso));
+  const repsPorSerie = {};
+  reportes.forEach(r=>{ if(r.serie) (repsPorSerie[r.serie]||(repsPorSerie[r.serie]=[])).push(r); });
   const control = eqsReales.filter(e=>num(e.frecuenciaMant)>0).map(e=>{
     const freq = num(e.frecuenciaMant);
-    const hechos = ordenesTrabajos.filter(o=>o.equipoId===e.id && o.tipoMantenimiento==="preventivo" && o.estado==="cerrada" && num(o.horometro)!==null)
-      .sort((a,b)=>new Date(b.fechaCierre||b.fecha)-new Date(a.fechaCierre||a.fecha));
-    const actual = num(e.horometro);
-    if(!hechos.length || actual===null) return { eq:e, freq, estado:"SIN DATOS", restante:null, ultimo:hechos[0] };
-    const horasUlt = num(hechos[0].horometro);
-    const restante = horasUlt+freq-actual;
+    const rs = repsPorSerie[String(e.serie||"").toUpperCase().trim()] || [];
+    const otsEq = ordenesTrabajos.filter(o=>o.equipoId===e.id && num(o.horometro)!==null);
+    const hechos = [
+      ...rs.filter(r=>r.tipoMant==="preventivo" && r.horometro!=null).map(r=>({fecha:r.fecha,h:r.horometro,src:"Reporte"})),
+      ...otsEq.filter(o=>o.tipoMantenimiento==="preventivo" && o.estado==="cerrada").map(o=>({fecha:aClave(o.fechaCierre||o.fecha),h:num(o.horometro),src:"OT"})),
+    ].sort((a,b)=>b.fecha.localeCompare(a.fecha));
+    const ultRep = rs.filter(r=>r.horometro!=null).sort((a,b)=>b.fecha.localeCompare(a.fecha))[0];
+    const cands = [num(e.horometro), ultRep?ultRep.horometro:null].filter(v=>v!==null);
+    const actual = cands.length ? Math.max(...cands) : null;
+    if(!hechos.length || actual===null) return { eq:e, freq, estado:"SIN DATOS", restante:null, ultimo:hechos[0], actual };
+    const restante = hechos[0].h+freq-actual;
     const estado = restante<=0 ? "REALIZAR" : restante<=freq*0.2 ? "PRÓXIMO" : "AL DÍA";
-    return { eq:e, freq, estado, restante, proximo:horasUlt+freq, actual, ultimo:hechos[0] };
+    return { eq:e, freq, estado, restante, proximo:hechos[0].h+freq, actual, ultimo:hechos[0] };
   }).sort((a,b)=>(a.restante??1e9)-(b.restante??1e9));
   const colorEst = { "REALIZAR":"#ef4444", "PRÓXIMO":"#f59e0b", "AL DÍA":"#22c55e", "SIN DATOS":"#64748b" };
   const cnt = e => control.filter(c=>c.estado===e).length;
@@ -1495,11 +1514,11 @@ function Mantenimiento({ setModulo }) {
     <div style={{fontFamily:"Syne,sans-serif",fontSize:28,fontWeight:800,color,marginTop:4}}>{valor}</div>
     {sub&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b"}}>{sub}</div>}
   </Card>;
-  const pill = (v,l)=><button key={v} onClick={()=>setRango(v)} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const pill = (v,l)=><button key={v} onClick={()=>{setRango(v);setOffsetFact(0);}} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
   const barra = (n,max,color)=><div style={{flex:1,height:8,background:"#0d1525",borderRadius:4}}><div style={{width:`${Math.round(n/max*100)}%`,height:"100%",background:color,borderRadius:4}}/></div>;
 
   return <div>
-    <PageHeader action={user.rol==="admin"&&<Btn variant="secondary" sm onClick={()=>setImportarRep(true)}>📥 Importar reportes (DocuWare)</Btn>} title="Tablero de Mantenimiento" sub={usaFact?`${ots.length} órdenes · ${fmt(desde.toISOString())} al ${fmt(new Date(hasta.getTime()-86400000).toISOString())}`:`${ots.length} órdenes en el período`} onBack={()=>setModulo("dashboard")}/>
+    <PageHeader action={user.rol==="admin"&&<Btn variant="secondary" sm onClick={()=>setImportarRep(true)}>📥 Importar reportes (DocuWare)</Btn>} title="Tablero de Mantenimiento" sub={rango!=="todo"?`${ots.length} órdenes · ${fmt(desde.toISOString())} al ${fmt(new Date(hasta.getTime()-86400000).toISOString())}`:`${ots.length} órdenes en el período`} onBack={()=>setModulo("dashboard")}/>
     <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:16}}>
       {pill("7","7 días")}{pill("30","30 días")}{pill("anio","Este año")}{pill("todo","Todo")}
       {clienteSel&&pill("fact",`Facturación (corte día ${corte})`)}
@@ -1509,8 +1528,8 @@ function Mantenimiento({ setModulo }) {
       </select>
     </div>
 
-    {usaFact&&<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:14,fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>
-      <Btn variant="secondary" sm onClick={()=>setOffsetFact(o=>o+1)}>← Período anterior</Btn>
+    {rango!=="todo"&&<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:14,flexWrap:"wrap",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>
+      <Btn variant="secondary" sm onClick={()=>setOffsetFact(o=>o+1)}>← Anterior</Btn>
       <span>{offsetFact===0?"Período actual":`Hace ${offsetFact} período${offsetFact>1?"s":""}`}</span>
       {offsetFact>0&&<Btn variant="secondary" sm onClick={()=>setOffsetFact(o=>o-1)}>Siguiente →</Btn>}
     </div>}
@@ -1566,11 +1585,11 @@ function Mantenimiento({ setModulo }) {
       </div>
     </div>
 
-    <AnalisisReportes reportes={reportes} desde={desde} hasta={hasta} mensual={mensual} usaFact={usaFact} rango={rango} clienteSel={clienteSel} onImportar={user.rol==="admin"?()=>setImportarRep(true):null}/>
+    <AnalisisReportes reportes={reportes} desde={desde} hasta={hasta} desdePrev={desdePrev} hastaPrev={hastaPrev} mensual={mensual} usaFact={usaFact} rango={rango} clienteSel={clienteSel} onImportar={user.rol==="admin"?()=>setImportarRep(true):null}/>
 
     <SecLabel>Control de mantenimientos preventivos</SecLabel>
     <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:10,lineHeight:1.5}}>
-      Se calcula con la frecuencia que cargues en cada equipo (campo "Preventivo cada (h)") y el horómetro de la última OT preventiva <b>cerrada</b>. El horómetro actual es el del equipo (se actualiza con cada OT).
+      Se calcula con la frecuencia de cada equipo (campo "Preventivo cada (h)") y el horómetro del último mantenimiento preventivo, ya sea un <b>reporte de DocuWare importado</b> (se une por número de serie) o una OT preventiva cerrada. Las horas actuales son el mayor valor entre el horómetro del equipo y el del último reporte.
     </div>
     {control.length===0?<EmptyState msg='Ningún equipo tiene frecuencia de preventivo cargada todavía. Editá un equipo y completá "Preventivo cada (h)".'/>:<>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
@@ -1590,7 +1609,7 @@ function Mantenimiento({ setModulo }) {
               <td style={{padding:"8px 10px"}}>{c.actual??"—"}</td>
               <td style={{padding:"8px 10px"}}>{c.proximo!=null?Math.round(c.proximo*10)/10:"—"}</td>
               <td style={{padding:"8px 10px",color:colorEst[c.estado],fontWeight:700}}>{c.restante!=null?Math.round(c.restante*10)/10:"—"}</td>
-              <td style={{padding:"8px 10px"}}>{c.ultimo?fmt(c.ultimo.fechaCierre||c.ultimo.fecha):"—"}</td>
+              <td style={{padding:"8px 10px"}}>{c.ultimo?`${fmt(fechaLocal(c.ultimo.fecha).toISOString())} · ${c.ultimo.src}`:"—"}</td>
               <td style={{padding:"8px 10px"}}><Badge color={colorEst[c.estado]} sm>{c.estado}</Badge></td>
             </tr>))}</tbody>
         </table>
@@ -1606,7 +1625,9 @@ const claveTxt = s => sinAcentos(s).toLowerCase().replace(/[^a-z0-9]+/g," ").tri
 const fechaLocal = iso => { const [y,m,d]=String(iso).split("-").map(Number); return new Date(y,(m||1)-1,d||1); };
 
 function ImportarReportes({ onClose }) {
-  const { reportes, setReportes, equipos, addLog } = useApp();
+  const { reportes, setReportes, equipos, setEquipos, clientes, setClientes, modelosPorTipo, setModelosPorTipo, ubicaciones, setUbicaciones, estadosEquipo, etiquetasCliente, addLog } = useApp();
+  const [freqDef, setFreqDef] = useState("");
+  const [creados, setCreados] = useState(null);
   const [prev, setPrev] = useState(null);
   const [error, setError] = useState("");
   const [resultado, setResultado] = useState(null);
@@ -1688,6 +1709,24 @@ function ImportarReportes({ onClose }) {
     addLog(`Importó ${prev.nuevos.length} reportes de DocuWare`);
     setResultado(prev.nuevos.length); setPrev(null);
   }
+  const seriesEq = new Set(equipos.map(e=>String(e.serie||"").toUpperCase().trim()));
+  const faltantes = (() => { const m={}; reportes.forEach(r=>{ if(!r.serie||seriesEq.has(r.serie)) return; if(!m[r.serie]||r.fecha>m[r.serie].fecha) m[r.serie]=r; }); return Object.values(m); })();
+  function crearEquipos() {
+    const hoyS = new Date().toISOString().split("T")[0];
+    const estOp = estadosEquipo.find(e=>e.id==="operativo")?.id || estadosEquipo[0]?.id || "operativo";
+    const estFuera = estadosEquipo.find(e=>e.id==="fuera_servicio")?.id || estOp;
+    const cls = [...clientes]; const nuevosCl = [];
+    const bonito = t => t.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());
+    const clienteDe = nombre => { const k=claveTxt(nombre); if(!k) return null; let c=cls.find(x=>{const ck=claveTxt(x.nombre);return ck&&(ck.includes(k)||k.includes(ck));}); if(!c){ c={id:uid(),nombre:bonito(nombre),contacto:"",correo:"",telefono:"",direccion:"",observaciones:"",etiqueta:etiquetasCliente[0]||"",diaCorteMes:1}; cls.push(c); nuevosCl.push(c);} return c; };
+    const mods = [...(modelosPorTipo.Montacargas||[])]; const ubis = [...ubicaciones];
+    const canon = (lista,v) => { if(!v) return ""; const k=claveTxt(v); const ex=lista.find(x=>claveTxt(x)===k); if(ex) return ex; lista.push(v); return v; };
+    const nuevos = faltantes.map(r => { const c=clienteDe(r.cliente); return { id:uid(), tipo:"Montacargas", marca:"", modelo:canon(mods,r.modelo), serie:r.serie, horometro:r.horometro!=null?String(r.horometro):"", clienteId:c?c.id:"", ubicacion:canon(ubis,r.ubicacion), estado:/fuera/i.test(r.estatus)?estFuera:estOp, observaciones:"", esElectrico:false, bateriaAsignadaId:null, cargadorAsignadoId:null, esperandoRepuestos:false, historialEstado:[], fechaIngreso:hoyS, frecuenciaMant:freqDef||"" }; });
+    if (nuevosCl.length) setClientes([...clientes, ...nuevosCl]);
+    setEquipos([...equipos, ...nuevos]);
+    setModelosPorTipo(p=>({...p, Montacargas:mods})); setUbicaciones(ubis);
+    addLog(`Creó ${nuevos.length} equipos a partir de reportes de DocuWare`);
+    setCreados({ equipos:nuevos.length, clientes:nuevosCl.length });
+  }
   function borrarTodo() {
     if (!window.confirm(`¿Borrar los ${reportes.length} reportes importados? Las órdenes de trabajo y los equipos no se tocan.`)) return;
     setReportes([]); addLog("Borró todos los reportes importados");
@@ -1695,7 +1734,7 @@ function ImportarReportes({ onClose }) {
 
   return <div style={{display:"flex",flexDirection:"column",gap:14}}>
     <div style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontSize:13,lineHeight:1.6}}>
-      Subí el archivo exportado de DocuWare (<b>Excel .xlsx o CSV</b>, con las mismas columnas de la hoja BD_2026). Solo se lee texto. Los reportes que ya estaban cargados (mismo número de documento) se omiten, así que podés subir el mismo período más de una vez sin duplicar.
+      Subí el archivo exportado de DocuWare (<b>Excel .xlsx o CSV</b>, con las mismas columnas de la hoja BD_2026). Solo se lee texto. Podés subir reportes de cualquier fecha, incluso de meses o años atrás, para tener más historia y poder comparar. Los reportes que ya estaban cargados (mismo número de documento) se omiten, así que podés subir el mismo período más de una vez sin duplicar.
     </div>
     <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:12}}>Reportes ya cargados: <b style={{color:"#e2e8f0"}}>{reportes.length}</b></div>
     <Field label="Archivo (.xlsx, .xls o .csv)"><input type="file" accept=".xlsx,.xls,.csv" onChange={archivo} style={iS}/></Field>
@@ -1716,21 +1755,33 @@ function ImportarReportes({ onClose }) {
       </div>
     </>}
     {resultado!==null&&<div style={{background:"#052e1633",border:"1px solid #22c55e",borderRadius:8,padding:"12px 14px",fontFamily:"DM Sans,sans-serif",color:"#86efac",fontSize:13}}>✅ Se importaron {resultado} reportes. Ya se ven en el tablero.<div style={{marginTop:10}}><Btn sm onClick={onClose}>Cerrar</Btn></div></div>}
+    {faltantes.length>0&&<div style={{borderTop:"1px solid #1e293b",paddingTop:12,display:"flex",flexDirection:"column",gap:10}}>
+      <SecLabel>Equipos que faltan en la app</SecLabel>
+      <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",lineHeight:1.6}}>
+        Hay <b style={{color:"#e2e8f0"}}>{faltantes.length}</b> series en los reportes que todavía no existen como equipo (por ejemplo: {faltantes.slice(0,4).map(r=>r.serie).join(", ")}…). Podés crearlos automáticamente con su modelo, cliente, ubicación y último horómetro. Se crean como tipo <b>Montacargas</b> y después los podés editar uno por uno.
+      </div>
+      <Field label="Preventivo cada (h) para todos (opcional, ej. 250)"><Input value={freqDef} onChange={e=>setFreqDef(e.target.value)} type="number" placeholder="Se puede completar después"/></Field>
+      <div><Btn onClick={crearEquipos}>Crear {faltantes.length} equipos</Btn></div>
+    </div>}
+    {creados&&<div style={{background:"#052e1633",border:"1px solid #22c55e",borderRadius:8,padding:"12px 14px",fontFamily:"DM Sans,sans-serif",color:"#86efac",fontSize:13}}>✅ Se crearon {creados.equipos} equipos{creados.clientes>0?` y ${creados.clientes} cliente(s) nuevo(s)`:""}.</div>}
     {reportes.length>0&&<div style={{borderTop:"1px solid #1e293b",paddingTop:12}}><Btn variant="danger" sm onClick={borrarTodo}>🗑 Borrar todos los reportes importados</Btn></div>}
   </div>;
 }
 
-function AnalisisReportes({ reportes, desde, hasta, mensual, usaFact, rango, clienteSel, onImportar }) {
+function AnalisisReportes({ reportes, desde, hasta, desdePrev, hastaPrev, mensual, usaFact, rango, clienteSel, onImportar }) {
   const key = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
   const hoy = new Date();
   const cK = clienteSel ? claveTxt(clienteSel.nombre) : null;
-  const reps = reportes.filter(r => {
+  const filtrar = (d,h) => reportes.filter(r => {
     const f = fechaLocal(r.fecha);
-    if (f<desde || f>=hasta) return false;
+    if (f<d || f>=h) return false;
     if (!cK) return true;
     const rk = claveTxt(r.cliente);
     return rk.includes(cK) || cK.includes(rk);
   });
+  const stats = lista => { const sv=lista.filter(r=>r.tipoMant); const p=sv.filter(r=>r.tipoMant==="preventivo").length; return { n:sv.length, p, c:sv.length-p, fuera:sv.filter(r=>/fuera/i.test(r.estatus)).length, rep:sv.filter(r=>r.repuesto).length, dano:sv.filter(r=>r.danoOperativo).length, sv }; };
+  const reps = filtrar(desde,hasta);
+  const ant = desdePrev ? stats(filtrar(desdePrev,hastaPrev)) : null;
   const serv = reps.filter(r=>r.tipoMant);
   const prev = serv.filter(r=>r.tipoMant==="preventivo").length;
   const corr = serv.length-prev;
@@ -1746,8 +1797,7 @@ function AnalisisReportes({ reportes, desde, hasta, mensual, usaFact, rango, cli
   serv.forEach(r=>{ const k = mensual ? r.fecha.slice(0,7) : r.fecha; const b=buckets[k]||(buckets[k]={p:0,c:0}); if(r.tipoMant==="preventivo") b.p++; else b.c++; });
   let claves;
   if (mensual) claves = Object.keys(buckets).sort();
-  else if (usaFact) { claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
-  else { const n=rango==="7"?7:30; claves=[]; for(let i=n;i>=0;i--) claves.push(key(new Date(hoy.getTime()-i*86400000))); }
+  else { claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
   const maxB = Math.max(1,...claves.map(k=>{const b=buckets[k]||{p:0,c:0};return b.p+b.c;}));
 
   const agrupar = (fn, top=10) => { const m={}; serv.forEach(r=>{ const l=fn(r); if(!l) return; const k=claveTxt(l); const b=m[k]||(m[k]={label:l,n:0,c:0}); b.n++; if(r.tipoMant==="correctivo") b.c++; }); return Object.values(m).sort((a,b)=>b.n-a.n).slice(0,top); };
@@ -1758,7 +1808,7 @@ function AnalisisReportes({ reportes, desde, hasta, mensual, usaFact, rango, cli
   const porCausa = agrupar(r=>r.causa && !/^mantenimiento$/i.test(r.causa) ? r.causa : "");
   const porComp = agrupar(r=>r.componente, 6);
 
-  const kpi = (l,v,c,s)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}</Card>;
+  const kpi = (l,v,c,s,a)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}{a!=null&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#94a3b8",marginTop:2}}>Antes: {a} ({v-a>=0?"+":""}{v-a})</div>}</Card>;
   const lista = (titulo, items) => <div>
     <SecLabel>{titulo}</SecLabel>
     <Card style={{padding:"12px 16px"}}>
@@ -1774,12 +1824,12 @@ function AnalisisReportes({ reportes, desde, hasta, mensual, usaFact, rango, cli
     <SecLabel>Reportes de DocuWare{clienteSel?` · ${clienteSel.nombre}`:""}</SecLabel>
     {reportes.length===0 ? <Card><div style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontSize:13}}>Todavía no hay reportes cargados. {onImportar?<Btn sm onClick={onImportar}>📥 Importar reportes</Btn>:"Pedile a un administrador que los importe."}</div></Card> : <>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10,marginBottom:16}}>
-        {kpi("Reportes",serv.length,"#3b82f6",insp>0?`+${insp} inspecciones entrega/recibo`:null)}
-        {kpi("Preventivos",prev,"#22c55e",`${pct}%`)}
-        {kpi("Correctivos",corr,"#ef4444")}
-        {kpi("Fuera de servicio",fuera,"#dc2626","al momento del reporte")}
-        {kpi("Requirieron repuesto",conRep,"#f59e0b")}
-        {kpi("Daño operativo",dano,"#f97316")}
+        {kpi("Reportes",serv.length,"#3b82f6",insp>0?`+${insp} inspecciones entrega/recibo`:null,ant&&ant.n)}
+        {kpi("Preventivos",prev,"#22c55e",`${pct}%`,ant&&ant.p)}
+        {kpi("Correctivos",corr,"#ef4444",null,ant&&ant.c)}
+        {kpi("Fuera de servicio",fuera,"#dc2626","al momento del reporte",ant&&ant.fuera)}
+        {kpi("Requirieron repuesto",conRep,"#f59e0b",null,ant&&ant.rep)}
+        {kpi("Daño operativo",dano,"#f97316",null,ant&&ant.dano)}
         {kpi("En garantía",garantia,"#8b5cf6")}
       </div>
       <Card style={{padding:"14px 16px",marginBottom:16}}>
@@ -1802,6 +1852,232 @@ function AnalisisReportes({ reportes, desde, hasta, mensual, usaFact, rango, cli
         {porComp.length>0&&lista("Componente (llantas)", porComp)}
       </div>
     </>}
+  </div>;
+}
+
+
+// ── LLANTAS ───────────────────────────────────────────────────────────────────
+const TIPOS_LL = { traccion:"Tracción", carga:"Carga", caster:"Caster", delantera:"Delantera", trasera:"Trasera" };
+const LADOS_LL = { izq:"Izquierda", der:"Derecha", central:"Central", ambos:"Ambos", "?":"Sin especificar" };
+const compacto = s => claveTxt(s).replace(/ /g,"");
+const modeloClave = s => compacto(String(s||"").replace(/hand pallet electrico/ig,"").replace(/montacargas?/ig,""));
+
+// Lee el texto de un reporte y devuelve los cambios de llanta que describe.
+function detectarCambiosLlantas(r) {
+  const evs = []; let idx = 0;
+  String(r.trabajo||"").split(/[.;\n]+/).forEach(sentRaw => {
+    const sent = sentRaw.trim(); if (!sent) return;
+    const sl = sinAcentos(sent).toLowerCase();
+    if (!/(llanta|llnata|rueda|caster|rodaja|goma)/.test(sl)) return;
+    if (!/(instal|cambi|reemplaz|mont|coloc)/.test(sl)) return;
+    if (/(requiere|necesita|requerir|solicit|pendiente|cotiz|recomend|se debe|falta)/.test(sl)) return;
+    let prevEv = null;
+    sl.split(/,| y | e /).forEach(cl => {
+      const tieneLlanta = /(llanta|llnata|rueda)/.test(cl);
+      if (!tieneLlanta && /(balinera|rodamiento|tornillo|eje |buje|horquilla|cojinete|\brin\b|rines)/.test(cl)) return;
+      const tipo = /caster/.test(cl) ? "caster" : /tracci/.test(cl) ? "traccion" : /delanter/.test(cl) ? "delantera" : /traser/.test(cl) ? "trasera" : /carga/.test(cl) ? "carga" : null;
+      const izq = /izquierd/.test(cl), der = /derech/.test(cl);
+      if (!tipo) { if (prevEv && prevEv.lado==="?" && (izq||der)) prevEv.lado = izq&&der?"ambos":izq?"izq":"der"; return; }
+      const m = cl.match(/(?:^|\s)([1-4])\s*(?:llanta|llnata|rueda|de caster|de carga|de traccion)/);
+      const cant = m ? Number(m[1]) : /(ambos|ambas|las dos|los dos|\bdos\b)/.test(cl) ? 2 : 1;
+      let lado = tipo==="traccion" ? "central" : (izq&&der) || cant>=2 ? "ambos" : izq ? "izq" : der ? "der" : "?";
+      prevEv = { id:`${r.numero}#${idx++}`, numero:r.numero, fecha:r.fecha, serie:r.serie, modelo:r.modelo, cliente:r.cliente, horometro:r.horometro, tipo, lado, cant, texto:sent.slice(0,220) };
+      evs.push(prevEv);
+    });
+  });
+  return evs;
+}
+
+function buscarVida(catalogo, modelo, tipo) {
+  const k = modeloClave(modelo); if (!k) return null;
+  const delTipo = catalogo.filter(c=>c.tipo===tipo && Number(c.vida)>0);
+  let c = delTipo.find(x=>x.clave===k);
+  if (!c) c = delTipo.filter(x=>x.clave && (k.startsWith(x.clave)||x.clave.startsWith(k))).sort((a,b)=>b.clave.length-a.clave.length)[0];
+  return c || null;
+}
+
+// Calcula, para cada cambio de llanta, cuántas horas duró la llanta que se retiró.
+function calcularLlantas(reportes, cfg) {
+  const catalogo = cfg?.catalogo || [], corr = cfg?.correcciones || {};
+  const inst = [];
+  reportes.forEach(r => detectarCambiosLlantas(r).forEach(ev => {
+    const c = corr[ev.id] || {};
+    if (c.excluir) return;
+    const lado = c.lado || ev.lado;
+    const pos = ev.tipo==="traccion" ? ["central"] : lado==="ambos" ? ["izq","der"] : (lado==="izq"||lado==="der") ? [lado] : [];
+    if (!pos.length) { inst.push({ ...ev, lado, pos:null, estado:"pendiente" }); return; }
+    pos.forEach(p => inst.push({ ...ev, lado, pos:p, hInst:c.hInst!=null&&c.hInst!==""?Number(c.hInst):null }));
+  }));
+  const grupos = {};
+  inst.filter(i=>i.pos).forEach(i => { const k=`${i.serie}|${i.tipo}|${i.pos}`; (grupos[k]||(grupos[k]=[])).push(i); });
+  Object.values(grupos).forEach(g => {
+    g.sort((a,b)=>a.fecha.localeCompare(b.fecha) || (a.horometro??0)-(b.horometro??0));
+    g.forEach((i,n) => {
+      const base = n>0 ? g[n-1].horometro : i.hInst;
+      const horas = (base!=null && i.horometro!=null) ? i.horometro-base : null;
+      i.horas = horas!=null && horas>0 ? Math.round(horas*10)/10 : null;
+      i.base = i.horas==null ? "sinBase" : null;
+      const v = buscarVida(catalogo, i.modelo, i.tipo);
+      i.vida = v ? Number(v.vida) : null; i.costo = v && Number(v.costo)>0 ? Number(v.costo) : null;
+      if (i.horas==null) { i.estado="sinBase"; return; }
+      if (!i.vida) { i.estado="sinVida"; return; }
+      i.consumido = i.horas/i.vida;
+      i.estado = i.consumido>=1 ? "completa" : "antes";
+      if (i.estado==="antes") { i.descPct = Math.round(i.consumido*100); i.clientePct = 100-i.descPct; i.monto = i.costo ? Math.round(i.costo*(1-i.consumido)*100)/100 : null; }
+    });
+  });
+  return inst.sort((a,b)=>b.fecha.localeCompare(a.fecha));
+}
+
+function periodoDe(rango, offset, corte) {
+  const hoy = new Date();
+  if (rango==="fact") { let m = (hoy.getDate()>=corte?hoy.getMonth():hoy.getMonth()-1)-offset; return { desde:new Date(hoy.getFullYear(),m,corte), hasta:new Date(hoy.getFullYear(),m+1,corte) }; }
+  if (rango==="anio") { const y=hoy.getFullYear()-offset; return { desde:new Date(y,0,1), hasta:new Date(y+1,0,1) }; }
+  if (rango==="todo") return { desde:new Date(2000,0,1), hasta:new Date(hoy.getFullYear()+5,0,1) };
+  const hasta = new Date(hoy.getFullYear(),hoy.getMonth(),hoy.getDate()+1-offset*30);
+  return { desde:new Date(hasta.getFullYear(),hasta.getMonth(),hasta.getDate()-30), hasta };
+}
+
+function Llantas({ setModulo }) {
+  const { reportes, clientes, llantasCfg, setLlantasCfg, user, addLog } = useApp();
+  const esAdmin = user.rol==="admin";
+  const [clienteF, setClienteF] = useState("todos");
+  const [rango, setRango] = useState("anio");
+  const [offset, setOffset] = useState(0);
+  const [verTodos, setVerTodos] = useState(false);
+  const [msg, setMsg] = useState("");
+  const clienteSel = clienteF==="todos" ? null : clientes.find(c=>String(c.id)===clienteF);
+  const corte = clienteSel ? Math.min(31, Math.max(1, Number(clienteSel.diaCorteMes)||1)) : 1;
+  const rEf = rango==="fact" && !clienteSel ? "30" : rango;
+  const { desde, hasta } = periodoDe(rEf, offset, corte);
+  const todas = calcularLlantas(reportes, llantasCfg);
+  const cK = clienteSel ? claveTxt(clienteSel.nombre) : null;
+  const filas = todas.filter(f => { const d=fechaLocal(f.fecha); if (d<desde||d>=hasta) return false; if (!cK) return true; const rk=claveTxt(f.cliente); return rk.includes(cK)||cK.includes(rk); });
+  const pendientes = filas.filter(f=>f.estado==="pendiente");
+  const calc = filas.filter(f=>f.estado!=="pendiente");
+  const antes = filas.filter(f=>f.estado==="antes");
+  const completas = filas.filter(f=>f.estado==="completa").length;
+  const sinBase = filas.filter(f=>f.estado==="sinBase").length;
+  const sinVida = filas.filter(f=>f.estado==="sinVida");
+  const montoTotal = antes.reduce((s,f)=>s+(f.monto||0),0);
+  const hayCosto = antes.some(f=>f.monto!=null);
+  const setCorr = (id, patch) => setLlantasCfg(p=>({ ...p, correcciones:{ ...p.correcciones, [id]:{ ...(p.correcciones[id]||{}), ...patch } } }));
+  const setVida = (modelo, tipo, vida, costo) => setLlantasCfg(p=>{ const clave=modeloClave(modelo); const cat=[...p.catalogo]; const i=cat.findIndex(c=>c.clave===clave&&c.tipo===tipo); const nuevo={ modelo, clave, tipo, vida:Number(vida)||0, costo:Number(costo)||0 }; if(i>=0) cat[i]={...cat[i],...nuevo}; else cat.push(nuevo); return { ...p, catalogo:cat }; });
+  const faltanVida = []; { const vistos=new Set(); sinVida.forEach(f=>{ const k=modeloClave(f.modelo)+"|"+f.tipo; if(!vistos.has(k)){ vistos.add(k); faltanVida.push({modelo:f.modelo,tipo:f.tipo}); } }); }
+
+  function importarCatalogo(e) {
+    const file = e.target.files[0]; if (!file) return;
+    const rd = new FileReader();
+    rd.onload = async ev => {
+      try {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.read(new Uint8Array(ev.target.result), { type:"array" });
+        const nombre = wb.SheetNames.find(n=>/cat[aá]logo/i.test(n)) || wb.SheetNames[0];
+        const filasX = XLSX.utils.sheet_to_json(wb.Sheets[nombre], { header:1, defval:"" });
+        const hi = filasX.findIndex(r=>r.some(c=>claveTxt(c)==="modelo") && r.some(c=>/vida/.test(claveTxt(c))));
+        if (hi<0) { setMsg('No encontré las columnas "Modelo", "Tipo" y "Vida Útil".'); return; }
+        const cab = filasX[hi].map(c=>claveTxt(c));
+        const cm=cab.indexOf("modelo"), ct=cab.indexOf("tipo"), cv=cab.findIndex(c=>/vida/.test(c));
+        const map = {}; 
+        filasX.slice(hi+1).forEach(r=>{ const modelo=String(r[cm]||"").trim(); const tipo=claveTxt(r[ct]); const vida=Number(r[cv]); if(!modelo||!TIPOS_LL[tipo]||!(vida>0)) return; map[modeloClave(modelo)+"|"+tipo]={ modelo, clave:modeloClave(modelo), tipo, vida, costo:0 }; });
+        const nuevos = Object.values(map);
+        setLlantasCfg(p=>{ const cat=[...p.catalogo]; nuevos.forEach(n=>{ const i=cat.findIndex(c=>c.clave===n.clave&&c.tipo===n.tipo); if(i>=0) cat[i]={...cat[i],vida:n.vida}; else cat.push(n); }); return {...p,catalogo:cat}; });
+        addLog(`Importó catálogo de llantas (${nuevos.length} modelos/tipos)`);
+        setMsg(`✅ Catálogo importado: ${nuevos.length} combinaciones de modelo y tipo de llanta.`);
+      } catch (err) { setMsg("No se pudo leer el archivo: "+err.message); }
+    };
+    rd.readAsArrayBuffer(file); e.target.value="";
+  }
+  async function descargar() {
+    const XLSX = await import("xlsx");
+    const datos = calc.map(f=>({ Fecha:f.fecha, Cliente:f.cliente, Serie:f.serie, Modelo:f.modelo, Llanta:TIPOS_LL[f.tipo], Lado:LADOS_LL[f.pos]||"", "Horas de uso":f.horas??"", "Vida útil (h)":f.vida??"", "% consumido":f.consumido!=null?Math.round(f.consumido*100):"", "Descuento %":f.descPct??"", "Cliente paga %":f.clientePct??"", "Costo llanta":f.costo??"", "Monto a cobrar":f.monto??"", Estado:({completa:"Vida completa",antes:"Antes de tiempo",sinBase:"Sin cambio previo",sinVida:"Sin vida útil"})[f.estado], "N° reporte":f.numero, Texto:f.texto }));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(datos.length?datos:[{}]), "Llantas");
+    XLSX.writeFile(wb, `Control_llantas_${new Date().toISOString().slice(0,10)}.xlsx`);
+  }
+
+  const colorEst = { completa:"#22c55e", antes:"#ef4444", sinBase:"#64748b", sinVida:"#f59e0b" };
+  const lbl = { completa:"Vida completa", antes:"Antes de tiempo", sinBase:"Sin cambio previo", sinVida:"Sin vida útil" };
+  const pill = (v,l)=><button key={v} onClick={()=>{setRango(v);setOffset(0);}} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const kpi=(l,v,c,s)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}</Card>;
+  const th = {padding:"8px 10px",fontWeight:700,whiteSpace:"nowrap"}, td = {padding:"8px 10px",whiteSpace:"nowrap"};
+  const mostradas = verTodos ? calc : calc.slice(0,100);
+
+  return <div>
+    <PageHeader title="Control de llantas" sub={rango!=="todo"?`${fmt(desde.toISOString())} al ${fmt(new Date(hasta.getTime()-86400000).toISOString())}`:"Todo el historial"} onBack={()=>setModulo("dashboard")} action={<Btn variant="secondary" sm onClick={descargar}>⬇️ Descargar Excel</Btn>}/>
+    <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",lineHeight:1.6,marginBottom:14}}>
+      Se calcula con los <b>reportes importados de DocuWare</b>: la app lee el texto de cada reporte, detecta los cambios de llanta y mide cuántas horas duró la llanta que se retiró (diferencia de horómetro con el cambio anterior en la misma posición). <b>Regla:</b> si la llanta duró menos que su vida útil, el descuento es el % de vida que sí cubrió (500 de 2000 h = 25%) y el cliente paga el resto.
+    </div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:12}}>
+      {pill("30","30 días")}{pill("anio","Este año")}{pill("todo","Todo")}{clienteSel&&pill("fact",`Facturación (corte ${corte})`)}
+      <select style={{...iS,width:"auto",padding:"4px 10px",fontSize:12}} value={clienteF} onChange={e=>setClienteF(e.target.value)}>
+        <option value="todos">Todos los clientes</option>
+        {[...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"})).map(c=><option key={c.id} value={String(c.id)}>{c.nombre}</option>)}
+      </select>
+    </div>
+    {rango!=="todo"&&<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:14,flexWrap:"wrap",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>
+      <Btn variant="secondary" sm onClick={()=>setOffset(o=>o+1)}>← Anterior</Btn><span>{offset===0?"Período actual":`Hace ${offset} período${offset>1?"s":""}`}</span>{offset>0&&<Btn variant="secondary" sm onClick={()=>setOffset(o=>o-1)}>Siguiente →</Btn>}
+    </div>}
+    {reportes.length===0&&<EmptyState msg="Primero importá reportes de DocuWare en Mantenimiento → Importar reportes."/>}
+
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:10,marginBottom:18}}>
+      {kpi("Cambios de llanta",filas.length,"#3b82f6")}
+      {kpi("Antes de tiempo",antes.length,"#ef4444","con descuento")}
+      {kpi("Vida completa",completas,"#22c55e")}
+      {kpi("Sin cambio previo",sinBase,"#64748b","no se puede medir")}
+      {kpi("Sin especificar lado",pendientes.length,"#f59e0b","por aclarar")}
+      {hayCosto&&kpi("Cliente paga",`$${montoTotal.toFixed(2)}`,"#8b5cf6","según costos cargados")}
+    </div>
+
+    {pendientes.length>0&&<><SecLabel>Pendientes de aclarar el lado ({pendientes.length})</SecLabel>
+      <Card style={{padding:"10px 14px",marginBottom:18}}>
+        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",marginBottom:8}}>El reporte no dice si la llanta es izquierda o derecha. {esAdmin?"Elegí el lado (queda guardado) o excluí el cambio si no era una llanta.":"Un administrador puede aclararlo."}</div>
+        {pendientes.slice(0,40).map(f=><div key={f.id} style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"8px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
+          <div style={{flex:"1 1 320px"}}><b style={{color:"#f97316"}}>{f.serie}</b> · {TIPOS_LL[f.tipo]} · {fmt(fechaLocal(f.fecha).toISOString())} · Rep. {f.numero}<div style={{color:"#64748b",fontSize:11}}>{f.texto}</div></div>
+          {esAdmin&&<div style={{display:"flex",gap:6}}>{[["izq","Izq."],["der","Der."],["ambos","Ambos"]].map(([v,l])=><Btn key={v} variant="secondary" sm onClick={()=>setCorr(f.id,{lado:v})}>{l}</Btn>)}<Btn variant="danger" sm onClick={()=>setCorr(f.id,{excluir:true})}>Excluir</Btn></div>}
+        </div>)}
+        {pendientes.length>40&&<div style={{fontSize:11,color:"#64748b",marginTop:6}}>Mostrando 40 de {pendientes.length}.</div>}
+      </Card></>}
+
+    <SecLabel>Cambios de llantas ({calc.length})</SecLabel>
+    <Card style={{padding:0,overflowX:"auto",marginBottom:8}}>
+      {calc.length===0?<EmptyState msg="No hay cambios de llanta en este período."/>:
+      <table style={{width:"100%",borderCollapse:"collapse",fontFamily:"DM Sans,sans-serif",fontSize:12,minWidth:820}}>
+        <thead><tr style={{background:"#070d1a",color:"#64748b",textAlign:"left"}}>{["Fecha","Serie","Modelo","Llanta","Horas de uso","Vida (h)","% consumido","Descuento","Cliente paga","Monto","Rep."].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+        <tbody>{mostradas.map((f,i)=><tr key={f.id+f.pos+i} title={f.texto} style={{borderTop:"1px solid #1e293b",color:"#e2e8f0"}}>
+          <td style={td}>{fmt(fechaLocal(f.fecha).toISOString())}</td><td style={{...td,color:"#f97316",fontWeight:700}}>{f.serie}</td><td style={td}>{f.modelo}</td>
+          <td style={td}>{TIPOS_LL[f.tipo]}{f.pos!=="central"?` · ${LADOS_LL[f.pos]}`:""}</td>
+          <td style={td}>{f.horas??"—"}</td><td style={td}>{f.vida??"—"}</td>
+          <td style={td}>{f.estado==="sinBase"?<Badge color="#64748b" sm>Sin cambio previo</Badge>:f.estado==="sinVida"?<Badge color="#f59e0b" sm>Sin vida útil</Badge>:<Badge color={colorEst[f.estado]} sm>{Math.round(f.consumido*100)}%</Badge>}</td>
+          <td style={td}>{f.descPct!=null?`${f.descPct}%`:"—"}</td><td style={td}>{f.clientePct!=null?`${f.clientePct}%`:"—"}</td>
+          <td style={td}>{f.monto!=null?`$${f.monto.toFixed(2)}`:"—"}</td><td style={td}>{f.numero}</td></tr>)}</tbody>
+      </table>}
+    </Card>
+    {calc.length>100&&<div style={{marginBottom:18}}><Btn variant="secondary" sm onClick={()=>setVerTodos(v=>!v)}>{verTodos?"Ver menos":`Ver los ${calc.length}`}</Btn></div>}
+
+    <SecLabel>Vida útil y costo por modelo</SecLabel>
+    <Card style={{padding:"12px 16px",marginBottom:24}}>
+      {esAdmin&&<div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
+        <label style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>Importar el "Catálogo de Llantas" del Excel de tu jefe: <input type="file" accept=".xlsx,.xls" onChange={importarCatalogo} style={{...iS,width:"auto",marginLeft:6}}/></label>
+      </div>}
+      {msg&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#86efac",marginBottom:8}}>{msg}</div>}
+      {faltanVida.length>0&&<div style={{marginBottom:12}}>
+        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#fdba74",marginBottom:6}}>⚠️ Faltan vidas útiles para estos modelos (sin ellas no se calcula el porcentaje):</div>
+        {faltanVida.map(x=><FilaVida key={x.modelo+x.tipo} modelo={x.modelo} tipo={x.tipo} vida="" costo="" editable={esAdmin} onGuardar={setVida}/>)}
+      </div>}
+      {(llantasCfg.catalogo||[]).length===0?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b"}}>Todavía no hay vidas útiles cargadas.</div>:
+        [...llantasCfg.catalogo].sort((a,b)=>String(a.modelo).localeCompare(String(b.modelo),"es")||a.tipo.localeCompare(b.tipo)).map(c=><FilaVida key={c.clave+c.tipo} modelo={c.modelo} tipo={c.tipo} vida={c.vida} costo={c.costo||""} editable={esAdmin} onGuardar={setVida}/>)}
+    </Card>
+  </div>;
+}
+
+function FilaVida({ modelo, tipo, vida, costo, editable, onGuardar }) {
+  const [v, setV] = useState(vida); const [c, setC] = useState(costo);
+  const sucio = String(v)!==String(vida) || String(c)!==String(costo);
+  return <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"5px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
+    <div style={{flex:"1 1 220px"}}>{modelo} · <b>{TIPOS_LL[tipo]}</b></div>
+    <input disabled={!editable} style={{...iS,width:90,padding:"4px 8px"}} type="number" placeholder="Vida (h)" value={v} onChange={e=>setV(e.target.value)}/>
+    <input disabled={!editable} style={{...iS,width:110,padding:"4px 8px"}} type="number" placeholder="Costo ($)" value={c} onChange={e=>setC(e.target.value)}/>
+    {editable&&sucio&&<Btn sm onClick={()=>onGuardar(modelo,tipo,v,c)}>Guardar</Btn>}
   </div>;
 }
 
@@ -2092,6 +2368,7 @@ const MODULOS = [
   { id:"dashboard",    icon:"◉",  label:"Dashboard"          },
   { id:"ordenes",      icon:"📌", label:"Órdenes de Trabajo" },
   { id:"mantenimiento",icon:"🛠", label:"Mantenimiento"      },
+  { id:"llantas",      icon:"🛞", label:"Llantas"            },
   { id:"equipos",      icon:"🏗", label:"Equipos"            },
   { id:"clientes",     icon:"👥", label:"Clientes"           },
   { id:"operatividad", icon:"📊", label:"Operatividad"       },
@@ -2116,6 +2393,7 @@ export default function App() {
   const [etiquetasCliente, setEtiquetasCliente] = useState(S_ETIQUETAS_CLIENTE);
   const [vistos,           setVistos]           = useState({});
   const [reportes,         setReportes]         = useState([]);
+  const [llantasCfg,       setLlantasCfg]       = useState({ catalogo:[], correcciones:{} });
   const [menuOpen,         setMenuOpen]         = useState(false);
   const [verVersiones,     setVerVersiones]     = useState(false);
 
@@ -2212,6 +2490,7 @@ export default function App() {
             if (s.etiquetasCliente) setEtiquetasCliente(s.etiquetasCliente);
             if (s.vistos) setVistos(s.vistos);
             if (s.reportes) setReportes(s.reportes);
+            if (s.llantasCfg) setLlantasCfg({ catalogo:[], correcciones:{}, ...s.llantasCfg });
           }
           break;
         }
@@ -2248,12 +2527,12 @@ export default function App() {
     const t = setTimeout(() => {
       supabase.from(STATE_TABLE).upsert({
         id: STATE_ROW_ID,
-        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
+        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
         updated_at: new Date().toISOString(),
       }).then(({ error }) => { if (error) console.error("Error guardando en Supabase:", error); });
     }, 600);
     return () => clearTimeout(t);
-  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, loaded]);
+  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, loaded]);
 
   function addLog(accion,detalle=""){setLog(prev=>[...prev,{id:uid(),usuarioId:user?.id,accion,detalle,fecha:new Date().toISOString()}]);}
   function marcarVistoEquipo(equipoId){
@@ -2276,7 +2555,7 @@ export default function App() {
     if(!supabase) return;
     const { error } = await supabase.from(STATE_TABLE).upsert({
       id: STATE_ROW_ID,
-      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
+      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
       updated_at: new Date().toISOString(),
     });
     if(error) console.error("Error guardando en Supabase:", error);
@@ -2305,7 +2584,7 @@ export default function App() {
     const fecha = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, `TallerPro_copia_${fecha}.xlsx`);
     // copia completa (para restaurar exactamente en el futuro)
-    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes }, null, 2);
+    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes, llantasCfg }, null, 2);
     const blob = new Blob([json], {type:"application/json"});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `TallerPro_copia_${fecha}.json`;
@@ -2355,12 +2634,13 @@ export default function App() {
     </div>
   );
 
-  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, marcarVistoEquipo, marcarVistoOT };
+  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, marcarVistoEquipo, marcarVistoOT };
 
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
     ordenes:      <OrdenesTrabajo setModulo={setModulo}/>,
     mantenimiento:<Mantenimiento setModulo={setModulo}/>,
+    llantas:      <Llantas setModulo={setModulo}/>,
     equipos:      <Equipos      setModulo={setModulo}/>,
     clientes:     <Clientes     setModulo={setModulo}/>,
     operatividad: <Operatividad setModulo={setModulo}/>,
