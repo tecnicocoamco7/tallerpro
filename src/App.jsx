@@ -3,7 +3,8 @@ import { supabase, STATE_TABLE, STATE_ROW_ID } from "./supabaseClient";
 
 const AppCtx = createContext(null);
 const useApp = () => useContext(AppCtx);
-const uid = () => Date.now() + Math.floor(Math.random() * 9999);
+let _uidN = 0;
+const uid = () => Date.now() * 1000 + (_uidN++ % 1000);
 const fmt = (f) => f ? new Date(f).toLocaleDateString("es", { day:"2-digit", month:"short", year:"numeric" }) : "—";
 const fmtDT = (f) => f ? new Date(f).toLocaleString("es", { day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit" }) : "—";
 const diasDesde = (fecha) => Math.floor((Date.now() - new Date(fecha)) / 86400000);
@@ -43,6 +44,31 @@ const TIPOS_MANT = [
   { id:"preventivo", label:"Preventivo", color:"#22c55e" },
   { id:"correctivo", label:"Correctivo", color:"#ef4444" },
 ];
+// ── VERSIONES ─────────────────────────────────────────────────────────────────
+// Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
+// al principio de CHANGELOG.
+const APP_VERSION = "0.6.0";
+const CHANGELOG = [
+  { v:"0.6.0", fecha:"2026-12-03", cambios:["Control de preventivos calculado con los reportes importados de DocuWare","Comparación con el período anterior y navegación hacia atrás para usar reportes antiguos","Crear equipos automáticamente a partir de las series de los reportes","Corrección: identificadores únicos en importaciones masivas"] },
+  { v:"0.5.0", fecha:"2026-12-02", cambios:["Importar reportes de DocuWare (Excel o CSV) en el tablero de Mantenimiento","Análisis de reportes: fallas por modelo, causas, inspectores, preventivo vs correctivo","Sistema de versiones"] },
+  { v:"0.4.0", fecha:"2026-12-01", cambios:["Tablero de Mantenimiento con gráficos y control de preventivos","Tipo de mantenimiento (preventivo/correctivo) en las OT","Período de facturación por cliente (día de corte)","Frecuencia de preventivo (horas) por equipo"] },
+  { v:"0.3.0", fecha:"2026-11-30", cambios:["Botón Descargar copia de seguridad (Excel + JSON)","Importar montacargas eléctricos desde Excel en el perfil del cliente","Protecciones para que no se borren los datos por errores de conexión"] },
+  { v:"0.2.0", fecha:"2026-09-18", cambios:["Punto rojo de elementos nuevos en equipos y OT","Nombre del creador en las OT","Horómetro en las OT sincronizado con el equipo","Marcas y ubicaciones seleccionables, orden alfabético y filtros"] },
+  { v:"0.1.0", fecha:"2026-08-01", cambios:["Primera versión: clientes, equipos, órdenes de trabajo, operatividad y usuarios con acceso seguro"] },
+];
+
+function ModalVersiones({ onClose }) {
+  return <Modal title={`TallerPro v${APP_VERSION} — Historial de versiones`} onClose={onClose}>
+    <div style={{display:"flex",flexDirection:"column",gap:16,maxHeight:"60vh",overflowY:"auto"}}>
+      {CHANGELOG.map(c=><div key={c.v}>
+        <div style={{fontFamily:"Syne,sans-serif",fontWeight:800,color:c.v===APP_VERSION?"#f97316":"#e2e8f0",fontSize:14}}>v{c.v} <span style={{fontFamily:"DM Sans,sans-serif",fontWeight:500,fontSize:11,color:"#64748b"}}>· {c.fecha}{c.v===APP_VERSION?" · actual":""}</span></div>
+        <ul style={{margin:"6px 0 0",paddingLeft:18,fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",lineHeight:1.6}}>{c.cambios.map(x=><li key={x}>{x}</li>)}</ul>
+      </div>)}
+    </div>
+    <div style={{marginTop:16}}><Btn variant="secondary" onClick={onClose}>Cerrar</Btn></div>
+  </Modal>;
+}
+
 const ESTADOS_SEED = [
   { id:"operativo",           label:"Operativo",           color:"#22c55e" },
   { id:"inoperativo",         label:"Inoperativo",         color:"#ef4444" },
@@ -1393,16 +1419,38 @@ function ImportarEquiposExcel({ cliente, onClose }) {
 
 // ── TABLERO DE MANTENIMIENTO ──────────────────────────────────────────────────
 function Mantenimiento({ setModulo }) {
-  const { ordenesTrabajos, equipos, clientes, usuarios } = useApp();
+  const { ordenesTrabajos, equipos, clientes, usuarios, reportes, user } = useApp();
+  const [importarRep, setImportarRep] = useState(false);
   const [rango, setRango] = useState("30");
   const [clienteF, setClienteF] = useState("todos");
+  const [offsetFact, setOffsetFact] = useState(0);
   const num = v => { const n = parseFloat(String(v??"").replace(",",".")); return isNaN(n) ? null : n; };
   const key = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
   const hoy = new Date();
-  const desde = rango==="7" ? new Date(hoy.getTime()-7*86400000)
-              : rango==="30" ? new Date(hoy.getTime()-30*86400000)
-              : rango==="anio" ? new Date(hoy.getFullYear(),0,1) : new Date(2000,0,1);
-  const ots = ordenesTrabajos.filter(o=>o.fecha && new Date(o.fecha)>=desde && (clienteF==="todos"||String(o.clienteId)===clienteF));
+  // Período de facturación del cliente (ej. corte 21: del 21 de un mes al 20 del siguiente)
+  const clienteSel = clienteF==="todos" ? null : clientes.find(c=>String(c.id)===clienteF);
+  const corte = clienteSel ? Math.min(31, Math.max(1, Number(clienteSel.diaCorteMes)||1)) : null;
+  const usaFact = rango==="fact" && !!clienteSel;
+  let desde, hasta, desdePrev=null, hastaPrev=null;
+  if (usaFact) {
+    let mBase = hoy.getDate()>=corte ? hoy.getMonth() : hoy.getMonth()-1;
+    mBase -= offsetFact;
+    desde = new Date(hoy.getFullYear(), mBase, corte);
+    hasta = new Date(hoy.getFullYear(), mBase+1, corte);
+    desdePrev = new Date(hoy.getFullYear(), mBase-1, corte); hastaPrev = desde;
+  } else if (rango==="anio") {
+    const yr = hoy.getFullYear()-offsetFact;
+    desde = new Date(yr,0,1); hasta = new Date(yr+1,0,1);
+    desdePrev = new Date(yr-1,0,1); hastaPrev = desde;
+  } else if (rango==="todo") {
+    desde = new Date(2000,0,1); hasta = new Date(hoy.getFullYear()+5,0,1);
+  } else {
+    const len = rango==="7" ? 7 : 30;
+    hasta = new Date(hoy.getFullYear(),hoy.getMonth(),hoy.getDate()+1-offsetFact*len);
+    desde = new Date(hasta.getFullYear(),hasta.getMonth(),hasta.getDate()-len);
+    desdePrev = new Date(desde.getFullYear(),desde.getMonth(),desde.getDate()-len); hastaPrev = desde;
+  }
+  const ots = ordenesTrabajos.filter(o=>o.fecha && new Date(o.fecha)>=desde && new Date(o.fecha)<hasta && (clienteF==="todos"||String(o.clienteId)===clienteF));
   const prev = ots.filter(o=>o.tipoMantenimiento==="preventivo").length;
   const corr = ots.filter(o=>o.tipoMantenimiento==="correctivo").length;
   const sinTipo = ots.length-prev-corr;
@@ -1412,7 +1460,7 @@ function Mantenimiento({ setModulo }) {
   const inoperativos = eqsReales.filter(e=>e.estado!=="operativo").length;
 
   // Serie de tiempo: diaria para 7/30 días, mensual para año/todo
-  const mensual = rango==="anio"||rango==="todo";
+  const mensual = !usaFact && (rango==="anio"||rango==="todo");
   const buckets = {};
   ots.forEach(o=>{
     const d=new Date(o.fecha); const k = mensual ? key(d).slice(0,7) : key(d);
@@ -1421,7 +1469,7 @@ function Mantenimiento({ setModulo }) {
   });
   let claves;
   if(mensual){ claves = Object.keys(buckets).sort(); }
-  else { const n=rango==="7"?7:30; claves=[]; for(let i=n;i>=0;i--) claves.push(key(new Date(hoy.getTime()-i*86400000))); }
+  else { claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
   const maxB = Math.max(1,...claves.map(k=>{const b=buckets[k]||{p:0,c:0,s:0};return b.p+b.c+b.s;}));
 
   // Reportes por equipo
@@ -1436,17 +1484,26 @@ function Mantenimiento({ setModulo }) {
   const tecList = Object.entries(porTec).map(([id,n])=>({nombre:id==="sin"?"Sin asignar":(usuarios.find(u=>String(u.id)===id)?.nombre||"—"),n})).sort((a,b)=>b.n-a.n);
   const maxTec = Math.max(1,...tecList.map(t=>t.n));
 
-  // Control de preventivos (todas las OT cerradas, sin importar el rango)
+  // Control de preventivos: usa el último preventivo registrado, ya sea un reporte importado
+  // de DocuWare (por número de serie) o una OT preventiva cerrada con horómetro.
+  const aClave = iso => key(new Date(iso));
+  const repsPorSerie = {};
+  reportes.forEach(r=>{ if(r.serie) (repsPorSerie[r.serie]||(repsPorSerie[r.serie]=[])).push(r); });
   const control = eqsReales.filter(e=>num(e.frecuenciaMant)>0).map(e=>{
     const freq = num(e.frecuenciaMant);
-    const hechos = ordenesTrabajos.filter(o=>o.equipoId===e.id && o.tipoMantenimiento==="preventivo" && o.estado==="cerrada" && num(o.horometro)!==null)
-      .sort((a,b)=>new Date(b.fechaCierre||b.fecha)-new Date(a.fechaCierre||a.fecha));
-    const actual = num(e.horometro);
-    if(!hechos.length || actual===null) return { eq:e, freq, estado:"SIN DATOS", restante:null, ultimo:hechos[0] };
-    const horasUlt = num(hechos[0].horometro);
-    const restante = horasUlt+freq-actual;
+    const rs = repsPorSerie[String(e.serie||"").toUpperCase().trim()] || [];
+    const otsEq = ordenesTrabajos.filter(o=>o.equipoId===e.id && num(o.horometro)!==null);
+    const hechos = [
+      ...rs.filter(r=>r.tipoMant==="preventivo" && r.horometro!=null).map(r=>({fecha:r.fecha,h:r.horometro,src:"Reporte"})),
+      ...otsEq.filter(o=>o.tipoMantenimiento==="preventivo" && o.estado==="cerrada").map(o=>({fecha:aClave(o.fechaCierre||o.fecha),h:num(o.horometro),src:"OT"})),
+    ].sort((a,b)=>b.fecha.localeCompare(a.fecha));
+    const ultRep = rs.filter(r=>r.horometro!=null).sort((a,b)=>b.fecha.localeCompare(a.fecha))[0];
+    const cands = [num(e.horometro), ultRep?ultRep.horometro:null].filter(v=>v!==null);
+    const actual = cands.length ? Math.max(...cands) : null;
+    if(!hechos.length || actual===null) return { eq:e, freq, estado:"SIN DATOS", restante:null, ultimo:hechos[0], actual };
+    const restante = hechos[0].h+freq-actual;
     const estado = restante<=0 ? "REALIZAR" : restante<=freq*0.2 ? "PRÓXIMO" : "AL DÍA";
-    return { eq:e, freq, estado, restante, proximo:horasUlt+freq, actual, ultimo:hechos[0] };
+    return { eq:e, freq, estado, restante, proximo:hechos[0].h+freq, actual, ultimo:hechos[0] };
   }).sort((a,b)=>(a.restante??1e9)-(b.restante??1e9));
   const colorEst = { "REALIZAR":"#ef4444", "PRÓXIMO":"#f59e0b", "AL DÍA":"#22c55e", "SIN DATOS":"#64748b" };
   const cnt = e => control.filter(c=>c.estado===e).length;
@@ -1456,19 +1513,26 @@ function Mantenimiento({ setModulo }) {
     <div style={{fontFamily:"Syne,sans-serif",fontSize:28,fontWeight:800,color,marginTop:4}}>{valor}</div>
     {sub&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b"}}>{sub}</div>}
   </Card>;
-  const pill = (v,l)=><button key={v} onClick={()=>setRango(v)} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const pill = (v,l)=><button key={v} onClick={()=>{setRango(v);setOffsetFact(0);}} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
   const barra = (n,max,color)=><div style={{flex:1,height:8,background:"#0d1525",borderRadius:4}}><div style={{width:`${Math.round(n/max*100)}%`,height:"100%",background:color,borderRadius:4}}/></div>;
 
   return <div>
-    <PageHeader title="Tablero de Mantenimiento" sub={`${ots.length} órdenes en el período`} onBack={()=>setModulo("dashboard")}/>
+    <PageHeader action={user.rol==="admin"&&<Btn variant="secondary" sm onClick={()=>setImportarRep(true)}>📥 Importar reportes (DocuWare)</Btn>} title="Tablero de Mantenimiento" sub={rango!=="todo"?`${ots.length} órdenes · ${fmt(desde.toISOString())} al ${fmt(new Date(hasta.getTime()-86400000).toISOString())}`:`${ots.length} órdenes en el período`} onBack={()=>setModulo("dashboard")}/>
     <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:16}}>
       {pill("7","7 días")}{pill("30","30 días")}{pill("anio","Este año")}{pill("todo","Todo")}
+      {clienteSel&&pill("fact",`Facturación (corte día ${corte})`)}
       <select style={{...iS,width:"auto",padding:"4px 10px",fontSize:12}} value={clienteF} onChange={e=>setClienteF(e.target.value)}>
         <option value="todos">Todos los clientes</option>
         {[...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"})).map(c=><option key={c.id} value={String(c.id)}>{c.nombre}</option>)}
       </select>
     </div>
 
+    {rango!=="todo"&&<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:14,flexWrap:"wrap",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>
+      <Btn variant="secondary" sm onClick={()=>setOffsetFact(o=>o+1)}>← Anterior</Btn>
+      <span>{offsetFact===0?"Período actual":`Hace ${offsetFact} período${offsetFact>1?"s":""}`}</span>
+      {offsetFact>0&&<Btn variant="secondary" sm onClick={()=>setOffsetFact(o=>o-1)}>Siguiente →</Btn>}
+    </div>}
+    {rango==="fact"&&!clienteSel&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#f59e0b",marginBottom:10}}>Elegí un cliente para ver su período de facturación.</div>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12,marginBottom:20}}>
       {kpi("Órdenes",ots.length,"#3b82f6",`${abiertas} abiertas`)}
       {kpi("Preventivos",prev,"#22c55e",`${pctPrev}% del total clasificado`)}
@@ -1520,9 +1584,11 @@ function Mantenimiento({ setModulo }) {
       </div>
     </div>
 
+    <AnalisisReportes reportes={reportes} desde={desde} hasta={hasta} desdePrev={desdePrev} hastaPrev={hastaPrev} mensual={mensual} usaFact={usaFact} rango={rango} clienteSel={clienteSel} onImportar={user.rol==="admin"?()=>setImportarRep(true):null}/>
+
     <SecLabel>Control de mantenimientos preventivos</SecLabel>
     <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:10,lineHeight:1.5}}>
-      Se calcula con la frecuencia que cargues en cada equipo (campo "Preventivo cada (h)") y el horómetro de la última OT preventiva <b>cerrada</b>. El horómetro actual es el del equipo (se actualiza con cada OT).
+      Se calcula con la frecuencia de cada equipo (campo "Preventivo cada (h)") y el horómetro del último mantenimiento preventivo, ya sea un <b>reporte de DocuWare importado</b> (se une por número de serie) o una OT preventiva cerrada. Las horas actuales son el mayor valor entre el horómetro del equipo y el del último reporte.
     </div>
     {control.length===0?<EmptyState msg='Ningún equipo tiene frecuencia de preventivo cargada todavía. Editá un equipo y completá "Preventivo cada (h)".'/>:<>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
@@ -1542,11 +1608,248 @@ function Mantenimiento({ setModulo }) {
               <td style={{padding:"8px 10px"}}>{c.actual??"—"}</td>
               <td style={{padding:"8px 10px"}}>{c.proximo!=null?Math.round(c.proximo*10)/10:"—"}</td>
               <td style={{padding:"8px 10px",color:colorEst[c.estado],fontWeight:700}}>{c.restante!=null?Math.round(c.restante*10)/10:"—"}</td>
-              <td style={{padding:"8px 10px"}}>{c.ultimo?fmt(c.ultimo.fechaCierre||c.ultimo.fecha):"—"}</td>
+              <td style={{padding:"8px 10px"}}>{c.ultimo?`${fmt(fechaLocal(c.ultimo.fecha).toISOString())} · ${c.ultimo.src}`:"—"}</td>
               <td style={{padding:"8px 10px"}}><Badge color={colorEst[c.estado]} sm>{c.estado}</Badge></td>
             </tr>))}</tbody>
         </table>
       </Card>
+    </>}
+    {importarRep&&<Modal title="Importar reportes de DocuWare" onClose={()=>setImportarRep(false)} wide><ImportarReportes onClose={()=>setImportarRep(false)}/></Modal>}
+  </div>;
+}
+
+// ── REPORTES DE DOCUWARE ──────────────────────────────────────────────────────
+const sinAcentos = s => String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+const claveTxt = s => sinAcentos(s).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+const fechaLocal = iso => { const [y,m,d]=String(iso).split("-").map(Number); return new Date(y,(m||1)-1,d||1); };
+
+function ImportarReportes({ onClose }) {
+  const { reportes, setReportes, equipos, setEquipos, clientes, setClientes, modelosPorTipo, setModelosPorTipo, ubicaciones, setUbicaciones, estadosEquipo, etiquetasCliente, addLog } = useApp();
+  const [freqDef, setFreqDef] = useState("");
+  const [creados, setCreados] = useState(null);
+  const [prev, setPrev] = useState(null);
+  const [error, setError] = useState("");
+  const [resultado, setResultado] = useState(null);
+
+  const normHdr = h => sinAcentos(h).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"");
+  const txt = v => (v===undefined||v===null) ? "" : String(v).trim();
+  const siNo = v => ["si","s","yes","true","1"].includes(claveTxt(v));
+  const aFecha = v => {
+    if (v instanceof Date && !isNaN(v)) { const d=new Date(v.getTime()+12*3600*1000); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
+    const s = txt(v); let m;
+    if ((m=s.match(/^(\d{4})-(\d{2})-(\d{2})/))) return `${m[1]}-${m[2]}-${m[3]}`;
+    if ((m=s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/))) return `${m[3]}-${String(m[2]).padStart(2,"0")}-${String(m[1]).padStart(2,"0")}`;
+    return "";
+  };
+  const num = v => { const n=parseFloat(String(v??"").replace(",",".")); return isNaN(n)?null:n; };
+  const TRABAJO = { reparacion:"Reparación", diagnostico:"Diagnóstico", mantenimiento:"Mantenimiento" };
+
+  function leerFilas(wb, XLSX) {
+    const nombre = wb.SheetNames.find(n=>/bd/i.test(n)) || wb.SheetNames[0];
+    return XLSX.utils.sheet_to_json(wb.Sheets[nombre], { defval:"", raw:true });
+  }
+
+  function procesar(filasCrudas) {
+    if (!filasCrudas.length) { setError("El archivo no tiene filas."); setPrev(null); return; }
+    const filas = filasCrudas.map(r => { const o={}; Object.keys(r).forEach(k=>{ o[normHdr(k)]=r[k]; }); return o; });
+    const g = (o, ...ks) => { for (const k of ks) if (o[k]!==undefined && txt(o[k])!=="") return o[k]; return ""; };
+    if (!("numero_de_documento" in filas[0]) || !("fecha_inspeccion" in filas[0] || "fecha_archivado" in filas[0])) {
+      setError('No encuentro las columnas "Número de documento" y "fecha_inspeccion". Usá el archivo exportado de DocuWare (igual que la hoja BD_2026).'); setPrev(null); return;
+    }
+    const existentes = new Set(reportes.map(r=>String(r.numero)));
+    const vistos = new Set(); const nuevos = []; let dup=0, sinFecha=0, sinSerie=0;
+    filas.forEach(o => {
+      const numero = txt(g(o,"numero_de_documento")); if (!numero) return;
+      if (existentes.has(numero) || vistos.has(numero)) { dup++; return; }
+      vistos.add(numero);
+      const fecha = aFecha(g(o,"fecha_inspeccion","fecha_archivado"));
+      if (!fecha) { sinFecha++; return; }
+      const serie = txt(g(o,"no_serie")).split("/")[0].trim().toUpperCase();
+      if (!serie) sinSerie++;
+      const cliRaw = txt(g(o,"nombre_cliente")).split("/")[0].replace(/\s+/g," ").trim();
+      const tm = claveTxt(g(o,"tipo_mantenimiento"));
+      const tt = claveTxt(g(o,"tipodetrabajo"));
+      const comp = txt(g(o,"montacargaelectrico"));
+      nuevos.push({
+        numero, fecha, tipoDoc: txt(g(o,"tipo_documento")), inspector: txt(g(o,"inspector")),
+        serie, modelo: txt(g(o,"tipo_maquina","modelo")), cliente: cliRaw.toUpperCase(),
+        horometro: num(g(o,"horometro")), ubicacion: txt(g(o,"ubicacion")),
+        tipoMant: tm==="preventivo"?"preventivo":tm==="correctivo"?"correctivo":"",
+        estatus: txt(g(o,"estatus_equipo")), lugar: txt(g(o,"taller_campo")), garantia: siNo(g(o,"garantia")),
+        tipoTrabajo: TRABAJO[tt] || txt(g(o,"tipodetrabajo")),
+        repuesto: siNo(g(o,"requiere_repuesto")), danoOperativo: siNo(g(o,"dano_operativo")),
+        causa: txt(g(o,"causado_por")).slice(0,200), trabajo: txt(g(o,"trabajo_realizado")).slice(0,400),
+        observaciones: txt(g(o,"observaciones")).slice(0,300),
+        componente: /no aplica/i.test(comp)?"":comp,
+      });
+    });
+    const fechas = nuevos.map(n=>n.fecha).sort();
+    const seriesEq = new Set(equipos.map(e=>String(e.serie||"").toUpperCase()));
+    const seriesSinEquipo = [...new Set(nuevos.map(n=>n.serie).filter(s=>s&&!seriesEq.has(s)))];
+    setPrev({ nuevos, dup, sinFecha, sinSerie, desde:fechas[0], hasta:fechas[fechas.length-1], seriesSinEquipo, total:filas.length });
+    setError(""); setResultado(null);
+  }
+
+  function archivo(e) {
+    const file = e.target.files[0]; if (!file) return;
+    const rd = new FileReader();
+    rd.onload = async ev => {
+      try {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.read(new Uint8Array(ev.target.result), { type:"array", cellDates:true });
+        procesar(leerFilas(wb, XLSX));
+      } catch (err) { setError("No se pudo leer el archivo: "+err.message); setPrev(null); }
+    };
+    rd.readAsArrayBuffer(file); e.target.value="";
+  }
+
+  function confirmar() {
+    setReportes([...reportes, ...prev.nuevos]);
+    addLog(`Importó ${prev.nuevos.length} reportes de DocuWare`);
+    setResultado(prev.nuevos.length); setPrev(null);
+  }
+  const seriesEq = new Set(equipos.map(e=>String(e.serie||"").toUpperCase().trim()));
+  const faltantes = (() => { const m={}; reportes.forEach(r=>{ if(!r.serie||seriesEq.has(r.serie)) return; if(!m[r.serie]||r.fecha>m[r.serie].fecha) m[r.serie]=r; }); return Object.values(m); })();
+  function crearEquipos() {
+    const hoyS = new Date().toISOString().split("T")[0];
+    const estOp = estadosEquipo.find(e=>e.id==="operativo")?.id || estadosEquipo[0]?.id || "operativo";
+    const estFuera = estadosEquipo.find(e=>e.id==="fuera_servicio")?.id || estOp;
+    const cls = [...clientes]; const nuevosCl = [];
+    const bonito = t => t.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());
+    const clienteDe = nombre => { const k=claveTxt(nombre); if(!k) return null; let c=cls.find(x=>{const ck=claveTxt(x.nombre);return ck&&(ck.includes(k)||k.includes(ck));}); if(!c){ c={id:uid(),nombre:bonito(nombre),contacto:"",correo:"",telefono:"",direccion:"",observaciones:"",etiqueta:etiquetasCliente[0]||"",diaCorteMes:1}; cls.push(c); nuevosCl.push(c);} return c; };
+    const mods = [...(modelosPorTipo.Montacargas||[])]; const ubis = [...ubicaciones];
+    const canon = (lista,v) => { if(!v) return ""; const k=claveTxt(v); const ex=lista.find(x=>claveTxt(x)===k); if(ex) return ex; lista.push(v); return v; };
+    const nuevos = faltantes.map(r => { const c=clienteDe(r.cliente); return { id:uid(), tipo:"Montacargas", marca:"", modelo:canon(mods,r.modelo), serie:r.serie, horometro:r.horometro!=null?String(r.horometro):"", clienteId:c?c.id:"", ubicacion:canon(ubis,r.ubicacion), estado:/fuera/i.test(r.estatus)?estFuera:estOp, observaciones:"", esElectrico:false, bateriaAsignadaId:null, cargadorAsignadoId:null, esperandoRepuestos:false, historialEstado:[], fechaIngreso:hoyS, frecuenciaMant:freqDef||"" }; });
+    if (nuevosCl.length) setClientes([...clientes, ...nuevosCl]);
+    setEquipos([...equipos, ...nuevos]);
+    setModelosPorTipo(p=>({...p, Montacargas:mods})); setUbicaciones(ubis);
+    addLog(`Creó ${nuevos.length} equipos a partir de reportes de DocuWare`);
+    setCreados({ equipos:nuevos.length, clientes:nuevosCl.length });
+  }
+  function borrarTodo() {
+    if (!window.confirm(`¿Borrar los ${reportes.length} reportes importados? Las órdenes de trabajo y los equipos no se tocan.`)) return;
+    setReportes([]); addLog("Borró todos los reportes importados");
+  }
+
+  return <div style={{display:"flex",flexDirection:"column",gap:14}}>
+    <div style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontSize:13,lineHeight:1.6}}>
+      Subí el archivo exportado de DocuWare (<b>Excel .xlsx o CSV</b>, con las mismas columnas de la hoja BD_2026). Solo se lee texto. Podés subir reportes de cualquier fecha, incluso de meses o años atrás, para tener más historia y poder comparar. Los reportes que ya estaban cargados (mismo número de documento) se omiten, así que podés subir el mismo período más de una vez sin duplicar.
+    </div>
+    <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:12}}>Reportes ya cargados: <b style={{color:"#e2e8f0"}}>{reportes.length}</b></div>
+    <Field label="Archivo (.xlsx, .xls o .csv)"><input type="file" accept=".xlsx,.xls,.csv" onChange={archivo} style={iS}/></Field>
+    {error&&<div style={{background:"#7c2d1233",border:"1px solid #f97316",borderRadius:8,padding:"10px 12px",fontFamily:"DM Sans,sans-serif",color:"#fdba74",fontSize:12}}>⚠️ {error}</div>}
+    {prev&&<>
+      <SecLabel>Vista previa</SecLabel>
+      <div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0",lineHeight:1.7}}>
+        <div>📄 Filas en el archivo: <b>{prev.total}</b></div>
+        <div>✅ Reportes nuevos a importar: <b>{prev.nuevos.length}</b>{prev.desde&&<span style={{color:"#64748b"}}> ({prev.desde} a {prev.hasta})</span>}</div>
+        {prev.dup>0&&<div>↩️ Ya cargados (se omiten): <b>{prev.dup}</b></div>}
+        {prev.sinFecha>0&&<div style={{color:"#fdba74"}}>⚠️ Sin fecha válida (se omiten): <b>{prev.sinFecha}</b></div>}
+        {prev.sinSerie>0&&<div style={{color:"#fdba74"}}>⚠️ Sin serie: <b>{prev.sinSerie}</b> (se importan, pero no se vinculan a un equipo)</div>}
+        {prev.seriesSinEquipo.length>0&&<div style={{color:"#94a3b8"}}>ℹ️ {prev.seriesSinEquipo.length} series todavía no existen como equipo en la app (se importan igual).</div>}
+      </div>
+      <div style={{display:"flex",gap:10}}>
+        <Btn disabled={prev.nuevos.length===0} onClick={confirmar}>Importar {prev.nuevos.length} reportes</Btn>
+        <Btn variant="secondary" onClick={()=>setPrev(null)}>Cancelar</Btn>
+      </div>
+    </>}
+    {resultado!==null&&<div style={{background:"#052e1633",border:"1px solid #22c55e",borderRadius:8,padding:"12px 14px",fontFamily:"DM Sans,sans-serif",color:"#86efac",fontSize:13}}>✅ Se importaron {resultado} reportes. Ya se ven en el tablero.<div style={{marginTop:10}}><Btn sm onClick={onClose}>Cerrar</Btn></div></div>}
+    {faltantes.length>0&&<div style={{borderTop:"1px solid #1e293b",paddingTop:12,display:"flex",flexDirection:"column",gap:10}}>
+      <SecLabel>Equipos que faltan en la app</SecLabel>
+      <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",lineHeight:1.6}}>
+        Hay <b style={{color:"#e2e8f0"}}>{faltantes.length}</b> series en los reportes que todavía no existen como equipo (por ejemplo: {faltantes.slice(0,4).map(r=>r.serie).join(", ")}…). Podés crearlos automáticamente con su modelo, cliente, ubicación y último horómetro. Se crean como tipo <b>Montacargas</b> y después los podés editar uno por uno.
+      </div>
+      <Field label="Preventivo cada (h) para todos (opcional, ej. 250)"><Input value={freqDef} onChange={e=>setFreqDef(e.target.value)} type="number" placeholder="Se puede completar después"/></Field>
+      <div><Btn onClick={crearEquipos}>Crear {faltantes.length} equipos</Btn></div>
+    </div>}
+    {creados&&<div style={{background:"#052e1633",border:"1px solid #22c55e",borderRadius:8,padding:"12px 14px",fontFamily:"DM Sans,sans-serif",color:"#86efac",fontSize:13}}>✅ Se crearon {creados.equipos} equipos{creados.clientes>0?` y ${creados.clientes} cliente(s) nuevo(s)`:""}.</div>}
+    {reportes.length>0&&<div style={{borderTop:"1px solid #1e293b",paddingTop:12}}><Btn variant="danger" sm onClick={borrarTodo}>🗑 Borrar todos los reportes importados</Btn></div>}
+  </div>;
+}
+
+function AnalisisReportes({ reportes, desde, hasta, desdePrev, hastaPrev, mensual, usaFact, rango, clienteSel, onImportar }) {
+  const key = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const hoy = new Date();
+  const cK = clienteSel ? claveTxt(clienteSel.nombre) : null;
+  const filtrar = (d,h) => reportes.filter(r => {
+    const f = fechaLocal(r.fecha);
+    if (f<d || f>=h) return false;
+    if (!cK) return true;
+    const rk = claveTxt(r.cliente);
+    return rk.includes(cK) || cK.includes(rk);
+  });
+  const stats = lista => { const sv=lista.filter(r=>r.tipoMant); const p=sv.filter(r=>r.tipoMant==="preventivo").length; return { n:sv.length, p, c:sv.length-p, fuera:sv.filter(r=>/fuera/i.test(r.estatus)).length, rep:sv.filter(r=>r.repuesto).length, dano:sv.filter(r=>r.danoOperativo).length, sv }; };
+  const reps = filtrar(desde,hasta);
+  const ant = desdePrev ? stats(filtrar(desdePrev,hastaPrev)) : null;
+  const serv = reps.filter(r=>r.tipoMant);
+  const prev = serv.filter(r=>r.tipoMant==="preventivo").length;
+  const corr = serv.length-prev;
+  const pct = serv.length ? Math.round(prev/serv.length*100) : 0;
+  const fuera = serv.filter(r=>/fuera/i.test(r.estatus)).length;
+  const conRep = serv.filter(r=>r.repuesto).length;
+  const dano = serv.filter(r=>r.danoOperativo).length;
+  const garantia = serv.filter(r=>r.garantia).length;
+  const insp = reps.length-serv.length;
+
+  // serie de tiempo
+  const buckets = {};
+  serv.forEach(r=>{ const k = mensual ? r.fecha.slice(0,7) : r.fecha; const b=buckets[k]||(buckets[k]={p:0,c:0}); if(r.tipoMant==="preventivo") b.p++; else b.c++; });
+  let claves;
+  if (mensual) claves = Object.keys(buckets).sort();
+  else { claves=[]; const fin=new Date(Math.min(hasta.getTime()-86400000, hoy.getTime())); for(let d=new Date(desde); d<=fin; d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)) claves.push(key(d)); }
+  const maxB = Math.max(1,...claves.map(k=>{const b=buckets[k]||{p:0,c:0};return b.p+b.c;}));
+
+  const agrupar = (fn, top=10) => { const m={}; serv.forEach(r=>{ const l=fn(r); if(!l) return; const k=claveTxt(l); const b=m[k]||(m[k]={label:l,n:0,c:0}); b.n++; if(r.tipoMant==="correctivo") b.c++; }); return Object.values(m).sort((a,b)=>b.n-a.n).slice(0,top); };
+  const porSerie = agrupar(r=>r.serie ? `${r.serie}${r.modelo?` · ${r.modelo}`:""}` : "");
+  const porModelo = agrupar(r=>r.modelo);
+  const porInspector = agrupar(r=>r.inspector);
+  const porTrabajo = agrupar(r=>r.tipoTrabajo, 6);
+  const porCausa = agrupar(r=>r.causa && !/^mantenimiento$/i.test(r.causa) ? r.causa : "");
+  const porComp = agrupar(r=>r.componente, 6);
+
+  const kpi = (l,v,c,s,a)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}{a!=null&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#94a3b8",marginTop:2}}>Antes: {a} ({v-a>=0?"+":""}{v-a})</div>}</Card>;
+  const lista = (titulo, items) => <div>
+    <SecLabel>{titulo}</SecLabel>
+    <Card style={{padding:"12px 16px"}}>
+      {items.length===0?<EmptyState msg="Sin datos."/>:items.map(x=>(
+        <div key={x.label} style={{marginBottom:9}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:8,fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}><span style={{overflow:"hidden",textOverflow:"ellipsis"}}>{x.label}</span><span style={{flexShrink:0}}>{x.n} <span style={{color:"#64748b"}}>({x.c} corr.)</span></span></div>
+          <div style={{height:6,background:"#0d1525",borderRadius:3,marginTop:3}}><div style={{width:`${Math.round(x.n/items[0].n*100)}%`,height:"100%",background:"#f97316",borderRadius:3}}/></div>
+        </div>))}
+    </Card>
+  </div>;
+
+  return <div style={{marginTop:8,marginBottom:24,paddingTop:16,borderTop:"1px solid #1e293b"}}>
+    <SecLabel>Reportes de DocuWare{clienteSel?` · ${clienteSel.nombre}`:""}</SecLabel>
+    {reportes.length===0 ? <Card><div style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontSize:13}}>Todavía no hay reportes cargados. {onImportar?<Btn sm onClick={onImportar}>📥 Importar reportes</Btn>:"Pedile a un administrador que los importe."}</div></Card> : <>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:10,marginBottom:16}}>
+        {kpi("Reportes",serv.length,"#3b82f6",insp>0?`+${insp} inspecciones entrega/recibo`:null,ant&&ant.n)}
+        {kpi("Preventivos",prev,"#22c55e",`${pct}%`,ant&&ant.p)}
+        {kpi("Correctivos",corr,"#ef4444",null,ant&&ant.c)}
+        {kpi("Fuera de servicio",fuera,"#dc2626","al momento del reporte",ant&&ant.fuera)}
+        {kpi("Requirieron repuesto",conRep,"#f59e0b",null,ant&&ant.rep)}
+        {kpi("Daño operativo",dano,"#f97316",null,ant&&ant.dano)}
+        {kpi("En garantía",garantia,"#8b5cf6")}
+      </div>
+      <Card style={{padding:"14px 16px",marginBottom:16}}>
+        {claves.length===0?<EmptyState msg="Sin reportes en este período."/>:
+        <div style={{display:"flex",alignItems:"flex-end",gap:mensual?10:3,height:140,overflowX:"auto"}}>
+          {claves.map(k=>{const b=buckets[k]||{p:0,c:0};const t=b.p+b.c;const h=v=>Math.round(v/maxB*100);
+            return <div key={k} title={`${k}: ${b.p} preventivos, ${b.c} correctivos`} style={{flex:"1 0 "+(mensual?"36px":"12px"),display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"flex-end",height:"100%"}}>
+              {t>0&&<div style={{fontSize:10,color:"#94a3b8",marginBottom:2}}>{t}</div>}
+              <div style={{width:"100%",display:"flex",flexDirection:"column-reverse"}}><div style={{height:h(b.p),background:"#22c55e"}}/><div style={{height:h(b.c),background:"#ef4444"}}/></div>
+              <div style={{fontSize:9,color:"#475569",marginTop:3,whiteSpace:"nowrap"}}>{mensual?k:k.slice(8)}</div>
+            </div>;})}
+        </div>}
+      </Card>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(320px,1fr))",gap:16}}>
+        {lista("Equipos con más reportes", porSerie)}
+        {lista("Fallas por modelo", porModelo)}
+        {lista("Causas más frecuentes", porCausa)}
+        {lista("Tipo de trabajo", porTrabajo)}
+        {lista("Reportes por inspector", porInspector)}
+        {porComp.length>0&&lista("Componente (llantas)", porComp)}
+      </div>
     </>}
   </div>;
 }
@@ -1819,6 +2122,7 @@ function Login() {
         <div style={{fontSize:48,marginBottom:12}}>⚙️</div>
         <h1 style={{fontFamily:"Syne,sans-serif",fontSize:28,fontWeight:800,color:"#f97316",margin:0}}>TallerPro</h1>
         <p style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",margin:"6px 0 0",fontSize:14}}>Baterías & Cargadores — COAMCO</p>
+        <p style={{fontFamily:"DM Sans,sans-serif",color:"#475569",margin:"4px 0 0",fontSize:11}}>v{APP_VERSION}</p>
       </div>
       <Card>
         <div style={{display:"flex",flexDirection:"column",gap:16}}>
@@ -1860,7 +2164,9 @@ export default function App() {
   const [notificaciones,   setNotificaciones]   = useState(S_NOTIF);
   const [etiquetasCliente, setEtiquetasCliente] = useState(S_ETIQUETAS_CLIENTE);
   const [vistos,           setVistos]           = useState({});
+  const [reportes,         setReportes]         = useState([]);
   const [menuOpen,         setMenuOpen]         = useState(false);
+  const [verVersiones,     setVerVersiones]     = useState(false);
 
   const [loaded, setLoaded] = useState(!supabase);
   const [authChecked, setAuthChecked] = useState(!supabase);
@@ -1954,6 +2260,7 @@ export default function App() {
             if (s.notificaciones) setNotificaciones(s.notificaciones);
             if (s.etiquetasCliente) setEtiquetasCliente(s.etiquetasCliente);
             if (s.vistos) setVistos(s.vistos);
+            if (s.reportes) setReportes(s.reportes);
           }
           break;
         }
@@ -1990,12 +2297,12 @@ export default function App() {
     const t = setTimeout(() => {
       supabase.from(STATE_TABLE).upsert({
         id: STATE_ROW_ID,
-        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos },
+        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
         updated_at: new Date().toISOString(),
       }).then(({ error }) => { if (error) console.error("Error guardando en Supabase:", error); });
     }, 600);
     return () => clearTimeout(t);
-  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, loaded]);
+  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, loaded]);
 
   function addLog(accion,detalle=""){setLog(prev=>[...prev,{id:uid(),usuarioId:user?.id,accion,detalle,fecha:new Date().toISOString()}]);}
   function marcarVistoEquipo(equipoId){
@@ -2018,7 +2325,7 @@ export default function App() {
     if(!supabase) return;
     const { error } = await supabase.from(STATE_TABLE).upsert({
       id: STATE_ROW_ID,
-      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos },
+      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
       updated_at: new Date().toISOString(),
     });
     if(error) console.error("Error guardando en Supabase:", error);
@@ -2043,11 +2350,11 @@ export default function App() {
     ubicaciones.forEach(u=>hojaListas.push({Lista:"Ubicaciones",Valor:u}));
     const wb = XLSX.utils.book_new();
     const add = (nombre, filas) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.length?filas:[{}]), nombre);
-    add("Clientes", hojaClientes); add("Equipos", hojaEquipos); add("Ordenes de trabajo", hojaOT); add("Historial estados", hojaHist); add("Listas", hojaListas);
+    add("Clientes", hojaClientes); add("Equipos", hojaEquipos); add("Ordenes de trabajo", hojaOT); add("Historial estados", hojaHist); add("Reportes importados", reportes.map(r=>({"N° reporte":r.numero,Fecha:r.fecha,Cliente:r.cliente,Serie:r.serie,Modelo:r.modelo,Inspector:r.inspector,Tipo:r.tipoMant,Estatus:r.estatus,"Tipo trabajo":r.tipoTrabajo,Repuesto:r.repuesto?"Sí":"No","Daño operativo":r.danoOperativo?"Sí":"No",Horómetro:r.horometro,Causa:r.causa,Trabajo:r.trabajo}))); add("Listas", hojaListas);
     const fecha = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, `TallerPro_copia_${fecha}.xlsx`);
     // copia completa (para restaurar exactamente en el futuro)
-    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente }, null, 2);
+    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes }, null, 2);
     const blob = new Blob([json], {type:"application/json"});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `TallerPro_copia_${fecha}.json`;
@@ -2097,7 +2404,7 @@ export default function App() {
     </div>
   );
 
-  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, marcarVistoEquipo, marcarVistoOT };
+  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, marcarVistoEquipo, marcarVistoOT };
 
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
@@ -2135,6 +2442,7 @@ export default function App() {
           <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:8}}><span style={{color:"#f97316",fontWeight:700}}>@{user.usuario}</span> · {ROLES[user.rol]}</div>
           {user.rol==="admin"&&<div style={{marginBottom:8}}><Btn variant="secondary" sm full onClick={exportarCopia}>💾 Descargar copia</Btn></div>}
           <Btn variant="secondary" sm full onClick={handleLogout}>Cerrar sesión</Btn>
+          <button onClick={()=>setVerVersiones(true)} title="Ver historial de versiones" style={{background:"none",border:"none",color:"#475569",cursor:"pointer",fontFamily:"DM Sans,sans-serif",fontSize:11,marginTop:10,padding:0,width:"100%",textAlign:"center"}}>TallerPro v{APP_VERSION} · Novedades</button>
         </div>
       </aside>
 
@@ -2154,6 +2462,7 @@ export default function App() {
           <div style={{marginTop:"auto",padding:"12px 0",borderTop:"1px solid #1e293b"}}>
             <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:8}}>@{user.usuario} · {ROLES[user.rol]}</div>
             <Btn variant="secondary" sm onClick={handleLogout}>Cerrar sesión</Btn>
+            <div><button onClick={()=>{setVerVersiones(true);setMenuOpen(false);}} style={{background:"none",border:"none",color:"#475569",cursor:"pointer",fontFamily:"DM Sans,sans-serif",fontSize:11,marginTop:8,padding:0}}>TallerPro v{APP_VERSION} · Novedades</button></div>
           </div>
         </div>
       </div>}
@@ -2163,5 +2472,6 @@ export default function App() {
         {vista}
       </main>
     </div>
-  </AppCtx.Provider>;
+  {verVersiones&&<ModalVersiones onClose={()=>setVerVersiones(false)}/>}
+    </AppCtx.Provider>;
 }
