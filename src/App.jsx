@@ -47,8 +47,9 @@ const TIPOS_MANT = [
 // ── VERSIONES ─────────────────────────────────────────────────────────────────
 // Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
 // al principio de CHANGELOG.
-const APP_VERSION = "0.7.0";
+const APP_VERSION = "0.8.0";
 const CHANGELOG = [
+  { v:"0.8.0", fecha:"2026-12-03", cambios:["Repuestos prestados entre máquinas: donante, receptora, número de parte, estado de la reposición, pedido de Oracle y recordatorios por antigüedad","Aviso en el menú con la cantidad de repuestos por reponer","Operatividad: elegir un cliente específico, todos, o solo los de alquiler"] },
   { v:"0.7.0", fecha:"2026-12-03", cambios:["Control de llantas: detecta los cambios de llanta en los reportes de DocuWare y calcula horas de uso, % consumido y descuento por vida útil","Lista de cambios con lado sin especificar para aclarar con un clic","Catálogo de vidas útiles (se puede importar del Excel) y costos por modelo","Descarga en Excel del control de llantas"] },
   { v:"0.6.0", fecha:"2026-12-03", cambios:["Control de preventivos calculado con los reportes importados de DocuWare","Comparación con el período anterior y navegación hacia atrás para usar reportes antiguos","Crear equipos automáticamente a partir de las series de los reportes","Corrección: identificadores únicos en importaciones masivas"] },
   { v:"0.5.0", fecha:"2026-12-02", cambios:["Importar reportes de DocuWare (Excel o CSV) en el tablero de Mantenimiento","Análisis de reportes: fallas por modelo, causas, inspectores, preventivo vs correctivo","Sistema de versiones"] },
@@ -975,6 +976,7 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
       </div>
     </Card>
 
+    <RepuestosDeEquipo equipoId={eq.id}/>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
       <div style={{fontFamily:"Syne,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:16}}>Órdenes de Trabajo ({otEq.length})</div>
       {esAdmin&&<Btn sm onClick={()=>setFormOT({titulo:"",descripcion:"",tecnicoId:"",prioridad:"media",clienteId:eq.clienteId,equipoId:eq.id,tipoMantenimiento:"correctivo",horometro:eq.horometro||""})}>+ Nueva OT</Btn>}
@@ -2081,9 +2083,139 @@ function FilaVida({ modelo, tipo, vida, costo, editable, onGuardar }) {
   </div>;
 }
 
+
+// ── REPUESTOS PRESTADOS ───────────────────────────────────────────────────────
+const ESTADOS_PREST = [
+  { id:"pendiente", label:"Pendiente de pedir", color:"#ef4444" },
+  { id:"pedida",    label:"Pedida",             color:"#f59e0b" },
+  { id:"repuesta",  label:"Repuesta",           color:"#22c55e" },
+];
+const localKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const diasPrestamo = p => Math.max(0, Math.floor(((p.estado==="repuesta"&&p.fechaRepuesta?fechaLocal(p.fechaRepuesta):new Date()) - fechaLocal(p.fecha))/86400000));
+const llegadaVencida = p => p.estado==="pedida" && p.fechaEstimada && fechaLocal(p.fechaEstimada) < new Date(new Date().getFullYear(),new Date().getMonth(),new Date().getDate());
+
+function PrestamosRepuestos({ setModulo }) {
+  const { prestamos, setPrestamos, equipos, clientes, user, addLog } = useApp();
+  const esAdmin = user.rol==="admin";
+  const [filtro, setFiltro] = useState("abiertos");
+  const [form, setForm] = useState(null);
+  const eqDe = id => equipos.find(e=>e.id===id);
+  const nuevo = () => ({ fecha:localKey(new Date()), donanteId:null, receptoraId:null, parte:"", descripcion:"", cantidad:1, estado:"pendiente", pedidoOracle:"", fechaEstimada:"", notas:"" });
+
+  function guardar(f) {
+    if (!f.donanteId || !f.receptoraId) { alert("Elegí la máquina donante y la receptora."); return; }
+    if (f.donanteId===f.receptoraId) { alert("La donante y la receptora no pueden ser la misma máquina."); return; }
+    if (!f.parte.trim() && !f.descripcion.trim()) { alert("Escribí el número de parte o la descripción del repuesto."); return; }
+    const d = eqDe(f.donanteId), r = eqDe(f.receptoraId);
+    if (f.id) { setPrestamos(prestamos.map(p=>p.id===f.id?{...p,...f}:p)); addLog(`Editó préstamo de repuesto ${f.parte||f.descripcion}`); }
+    else { setPrestamos([...prestamos,{...f,id:uid(),creadoPor:user.id}]); addLog(`Registró repuesto prestado ${f.parte||f.descripcion}: ${d?.serie} → ${r?.serie}`); }
+    setForm(null);
+  }
+  function cambiarEstado(p, estado) {
+    setPrestamos(prestamos.map(x=>x.id===p.id?{...x,estado,fechaRepuesta:estado==="repuesta"?localKey(new Date()):""}:x));
+    addLog(`Repuesto prestado ${p.parte||p.descripcion}: ${estado}`);
+  }
+  function eliminar(p) {
+    if (!window.confirm("¿Eliminar este registro de repuesto prestado?")) return;
+    setPrestamos(prestamos.filter(x=>x.id!==p.id)); addLog(`Eliminó préstamo de repuesto ${p.parte||p.descripcion}`);
+  }
+
+  const abiertos = prestamos.filter(p=>p.estado!=="repuesta");
+  const vencidas = abiertos.filter(llegadaVencida).length;
+  const masAntiguo = abiertos.length ? Math.max(...abiertos.map(diasPrestamo)) : 0;
+  const lista = prestamos.filter(p=>filtro==="todos"||(filtro==="abiertos"?p.estado!=="repuesta":p.estado===filtro))
+    .sort((a,b)=>(a.estado==="repuesta")-(b.estado==="repuesta") || a.fecha.localeCompare(b.fecha));
+  const pill = (v,l)=><button key={v} onClick={()=>setFiltro(v)} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${filtro===v?"#f97316":"#1e293b"}`,background:filtro===v?"#f9731622":"transparent",color:filtro===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const kpi=(l,v,c,s)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}</Card>;
+
+  return <div>
+    <PageHeader title="Repuestos prestados" sub="Piezas que una máquina le prestó a otra y falta reponer" onBack={()=>setModulo("dashboard")} action={<Btn onClick={()=>setForm(nuevo())}>+ Registrar préstamo</Btn>}/>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10,marginBottom:16}}>
+      {kpi("Por reponer",abiertos.length,"#ef4444")}
+      {kpi("Pendientes de pedir",prestamos.filter(p=>p.estado==="pendiente").length,"#f97316")}
+      {kpi("Pedidas",prestamos.filter(p=>p.estado==="pedida").length,"#f59e0b",vencidas>0?`${vencidas} con llegada vencida`:null)}
+      {kpi("Más antiguo",`${masAntiguo} d`,masAntiguo>30?"#ef4444":masAntiguo>14?"#f59e0b":"#22c55e","sin reponer")}
+    </div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}>
+      {pill("abiertos","Por reponer")}{pill("pendiente","Pendientes de pedir")}{pill("pedida","Pedidas")}{pill("repuesta","Repuestas")}{pill("todos","Todos")}
+    </div>
+    {lista.length===0&&<EmptyState msg={prestamos.length===0?"Todavía no hay repuestos prestados registrados.":"No hay registros con este filtro."}/>}
+    <div style={{display:"flex",flexDirection:"column",gap:10}}>
+      {lista.map(p=>{
+        const d=eqDe(p.donanteId), r=eqDe(p.receptoraId), est=ESTADOS_PREST.find(e=>e.id===p.estado), dias=diasPrestamo(p);
+        const cd=clientes.find(c=>c.id===d?.clienteId);
+        return <Card key={p.id} style={{borderLeft:`4px solid ${est.color}`}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",alignItems:"flex-start"}}>
+            <div style={{flex:"1 1 320px"}}>
+              <div style={{fontFamily:"Syne,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:14}}>{p.descripcion||"Repuesto"}{p.parte&&<span style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontWeight:500,fontSize:12}}> · Parte {p.parte}</span>}{p.cantidad>1&&<span style={{color:"#94a3b8",fontSize:12}}> × {p.cantidad}</span>}</div>
+              <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0",marginTop:4}}>
+                <span style={{color:"#ef4444"}}>Donó:</span> <b style={{color:"#f97316"}}>{d?.serie||"—"}</b> {d&&`(${d.marca||""} ${d.modelo||""})`.trim()}{cd&&<span style={{color:"#64748b"}}> · {cd.nombre}</span>}
+                <span style={{color:"#64748b"}}> → </span>
+                <span style={{color:"#22c55e"}}>Recibió:</span> <b style={{color:"#f97316"}}>{r?.serie||"—"}</b> {r&&`(${r.marca||""} ${r.modelo||""})`.trim()}
+              </div>
+              <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",marginTop:4,display:"flex",gap:"2px 12px",flexWrap:"wrap"}}>
+                <span>📅 {fmt(fechaLocal(p.fecha).toISOString())}</span>
+                {p.pedidoOracle&&<span>🧾 Pedido Oracle: {p.pedidoOracle}</span>}
+                {p.fechaEstimada&&<span style={{color:llegadaVencida(p)?"#ef4444":"#64748b"}}>🚚 Llegada estimada: {fmt(fechaLocal(p.fechaEstimada).toISOString())}{llegadaVencida(p)?" (vencida)":""}</span>}
+                {p.estado==="repuesta"&&p.fechaRepuesta&&<span>✅ Repuesta: {fmt(fechaLocal(p.fechaRepuesta).toISOString())}</span>}
+              </div>
+              {p.notas&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",marginTop:6}}>{p.notas}</div>}
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:6,alignItems:"flex-end"}}>
+              <Badge color={est.color}>{est.label}</Badge>
+              <span style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:p.estado==="repuesta"?"#64748b":dias>30?"#ef4444":dias>14?"#f59e0b":"#94a3b8"}}>{p.estado==="repuesta"?`Tardó ${dias} días`:`${dias} días sin reponer`}</span>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap",justifyContent:"flex-end"}}>
+                {p.estado==="pendiente"&&<Btn variant="secondary" sm onClick={()=>setForm({...p,estado:"pedida"})}>Marcar pedida</Btn>}
+                {p.estado!=="repuesta"&&<Btn variant="success" sm onClick={()=>cambiarEstado(p,"repuesta")}>✅ Repuesta</Btn>}
+                {p.estado==="repuesta"&&<Btn variant="secondary" sm onClick={()=>cambiarEstado(p,"pendiente")}>Reabrir</Btn>}
+                <Btn variant="secondary" sm onClick={()=>setForm({...p})}>✏️</Btn>
+                {esAdmin&&<Btn variant="danger" sm onClick={()=>eliminar(p)}>🗑</Btn>}
+              </div>
+            </div>
+          </div>
+        </Card>;
+      })}
+    </div>
+    {form&&<Modal title={form.id?"Editar repuesto prestado":"Registrar repuesto prestado"} onClose={()=>setForm(null)} wide><FormPrestamo data={form} equipos={equipos} clientes={clientes} onSave={guardar} onCancel={()=>setForm(null)}/></Modal>}
+  </div>;
+}
+
+function FormPrestamo({ data, equipos, clientes, onSave, onCancel }) {
+  const [f, setF] = useState(data); const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  return <div style={{display:"flex",flexWrap:"wrap",gap:14}}>
+    <Field label="Máquina donante (la que prestó la pieza)"><BuscadorEquipo equipos={equipos} clientes={clientes} selected={f.donanteId} onSelect={id=>set("donanteId",id)}/></Field>
+    <Field label="Máquina receptora (la que la recibió)"><BuscadorEquipo equipos={equipos} clientes={clientes} selected={f.receptoraId} onSelect={id=>set("receptoraId",id)}/></Field>
+    <Field label="Número de parte" half><Input value={f.parte} onChange={e=>set("parte",e.target.value)} placeholder="Ej: 12345-AB"/></Field>
+    <Field label="Cantidad" half><Input value={f.cantidad} onChange={e=>set("cantidad",Number(e.target.value)||1)} type="number"/></Field>
+    <Field label="Descripción del repuesto"><Input value={f.descripcion} onChange={e=>set("descripcion",e.target.value)} placeholder="Ej: Timón, manguera hidráulica..."/></Field>
+    <Field label="Fecha del préstamo" half><Input value={f.fecha} onChange={e=>set("fecha",e.target.value)} type="date"/></Field>
+    <Field label="Estado de la reposición" half><Sel value={f.estado} onChange={e=>set("estado",e.target.value)} options={ESTADOS_PREST.map(e=>({v:e.id,l:e.label}))}/></Field>
+    <Field label="N° de pedido en Oracle" half><Input value={f.pedidoOracle} onChange={e=>set("pedidoOracle",e.target.value)} placeholder="Opcional"/></Field>
+    <Field label="Llegada estimada" half><Input value={f.fechaEstimada} onChange={e=>set("fechaEstimada",e.target.value)} type="date"/></Field>
+    <Field label="Notas"><Input value={f.notas} onChange={e=>set("notas",e.target.value)} textarea placeholder="Por qué se prestó, cuándo llega el repuesto, etc."/></Field>
+    <div style={{display:"flex",gap:10,width:"100%",marginTop:4}}><Btn onClick={()=>onSave({...f,fechaRepuesta:f.estado==="repuesta"?(f.fechaRepuesta||localKey(new Date())):""})}>Guardar</Btn><Btn variant="secondary" onClick={onCancel}>Cancelar</Btn></div>
+  </div>;
+}
+
+function RepuestosDeEquipo({ equipoId }) {
+  const { prestamos, equipos } = useApp();
+  const donados = prestamos.filter(p=>p.donanteId===equipoId), recibidos = prestamos.filter(p=>p.receptoraId===equipoId);
+  if (!donados.length && !recibidos.length) return null;
+  const serie = id => equipos.find(e=>e.id===id)?.serie || "—";
+  const fila = (p, texto) => { const est=ESTADOS_PREST.find(e=>e.id===p.estado); return <div key={p.id} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}><span>{p.descripcion||"Repuesto"}{p.parte&&` · ${p.parte}`} <span style={{color:"#64748b"}}>{texto}</span></span><Badge color={est.color} sm>{est.label}</Badge></div>; };
+  return <div style={{marginBottom:20}}>
+    <SecLabel>Repuestos prestados</SecLabel>
+    <Card style={{padding:"10px 14px"}}>
+      {donados.map(p=>fila(p,`→ prestado a ${serie(p.receptoraId)}`))}
+      {recibidos.map(p=>fila(p,`← recibido de ${serie(p.donanteId)}`))}
+    </Card>
+  </div>;
+}
+
 // ── OPERATIVIDAD ──────────────────────────────────────────────────────────────
 function Operatividad({ setModulo }) {
   const { clientes, equipos, estadosEquipo } = useApp();
+  const [clienteOp, setClienteOp] = useState("alquiler");
   const [mes, setMes] = useState(()=>{
     const hoy=new Date(); return `${hoy.getFullYear()}-${String(hoy.getMonth()+1).padStart(2,"0")}`;
   });
@@ -2117,19 +2249,27 @@ function Operatividad({ setModulo }) {
   }
 
   const clientesFiltrados = clientes
-    .filter(c=>c.etiqueta==="Alquiler")
+    .filter(c=>clienteOp==="alquiler" ? c.etiqueta==="Alquiler" : clienteOp==="todos" ? true : String(c.id)===clienteOp)
     .map(c=>({ ...c, ...calcOpCliente(c) }))
     .sort((a,b)=>b.pct-a.pct);
 
   function colorPct(p){ return p>=90?"#22c55e":p>=70?"#f59e0b":"#ef4444"; }
 
   return <div>
-    <PageHeader title="Operatividad de clientes" sub="Porcentaje de operación en el mes — solo clientes de alquiler" onBack={()=>setModulo("dashboard")}/>
+    <PageHeader title="Operatividad de clientes" sub="Porcentaje de operación en el mes (período de facturación de cada cliente)" onBack={()=>setModulo("dashboard")}/>
 
     <div style={{display:"flex",gap:12,marginBottom:20,flexWrap:"wrap",alignItems:"center"}}>
       <div style={{display:"flex",gap:6,alignItems:"center"}}>
         <span style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",fontWeight:600,textTransform:"uppercase"}}>Mes:</span>
         <input type="month" style={{...iS,width:"auto",padding:"6px 10px"}} value={mes} onChange={e=>setMes(e.target.value)}/>
+      </div>
+      <div style={{display:"flex",gap:6,alignItems:"center"}}>
+        <span style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",fontWeight:600,textTransform:"uppercase"}}>Cliente:</span>
+        <select style={{...iS,width:"auto",padding:"6px 10px"}} value={clienteOp} onChange={e=>setClienteOp(e.target.value)}>
+          <option value="alquiler">Clientes de alquiler</option>
+          <option value="todos">Todos los clientes</option>
+          {[...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"})).map(c=><option key={c.id} value={String(c.id)}>{c.nombre}</option>)}
+        </select>
       </div>
     </div>
 
@@ -2369,6 +2509,7 @@ const MODULOS = [
   { id:"ordenes",      icon:"📌", label:"Órdenes de Trabajo" },
   { id:"mantenimiento",icon:"🛠", label:"Mantenimiento"      },
   { id:"llantas",      icon:"🛞", label:"Llantas"            },
+  { id:"prestamos",    icon:"🔁", label:"Repuestos prestados" },
   { id:"equipos",      icon:"🏗", label:"Equipos"            },
   { id:"clientes",     icon:"👥", label:"Clientes"           },
   { id:"operatividad", icon:"📊", label:"Operatividad"       },
@@ -2394,6 +2535,7 @@ export default function App() {
   const [vistos,           setVistos]           = useState({});
   const [reportes,         setReportes]         = useState([]);
   const [llantasCfg,       setLlantasCfg]       = useState({ catalogo:[], correcciones:{} });
+  const [prestamos,        setPrestamos]        = useState([]);
   const [menuOpen,         setMenuOpen]         = useState(false);
   const [verVersiones,     setVerVersiones]     = useState(false);
 
@@ -2490,6 +2632,7 @@ export default function App() {
             if (s.etiquetasCliente) setEtiquetasCliente(s.etiquetasCliente);
             if (s.vistos) setVistos(s.vistos);
             if (s.reportes) setReportes(s.reportes);
+            if (s.prestamos) setPrestamos(s.prestamos);
             if (s.llantasCfg) setLlantasCfg({ catalogo:[], correcciones:{}, ...s.llantasCfg });
           }
           break;
@@ -2527,12 +2670,12 @@ export default function App() {
     const t = setTimeout(() => {
       supabase.from(STATE_TABLE).upsert({
         id: STATE_ROW_ID,
-        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
+        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, prestamos },
         updated_at: new Date().toISOString(),
       }).then(({ error }) => { if (error) console.error("Error guardando en Supabase:", error); });
     }, 600);
     return () => clearTimeout(t);
-  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, loaded]);
+  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, prestamos, loaded]);
 
   function addLog(accion,detalle=""){setLog(prev=>[...prev,{id:uid(),usuarioId:user?.id,accion,detalle,fecha:new Date().toISOString()}]);}
   function marcarVistoEquipo(equipoId){
@@ -2555,7 +2698,7 @@ export default function App() {
     if(!supabase) return;
     const { error } = await supabase.from(STATE_TABLE).upsert({
       id: STATE_ROW_ID,
-      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
+      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, prestamos },
       updated_at: new Date().toISOString(),
     });
     if(error) console.error("Error guardando en Supabase:", error);
@@ -2580,11 +2723,11 @@ export default function App() {
     ubicaciones.forEach(u=>hojaListas.push({Lista:"Ubicaciones",Valor:u}));
     const wb = XLSX.utils.book_new();
     const add = (nombre, filas) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.length?filas:[{}]), nombre);
-    add("Clientes", hojaClientes); add("Equipos", hojaEquipos); add("Ordenes de trabajo", hojaOT); add("Historial estados", hojaHist); add("Reportes importados", reportes.map(r=>({"N° reporte":r.numero,Fecha:r.fecha,Cliente:r.cliente,Serie:r.serie,Modelo:r.modelo,Inspector:r.inspector,Tipo:r.tipoMant,Estatus:r.estatus,"Tipo trabajo":r.tipoTrabajo,Repuesto:r.repuesto?"Sí":"No","Daño operativo":r.danoOperativo?"Sí":"No",Horómetro:r.horometro,Causa:r.causa,Trabajo:r.trabajo}))); add("Listas", hojaListas);
+    add("Clientes", hojaClientes); add("Equipos", hojaEquipos); add("Ordenes de trabajo", hojaOT); add("Historial estados", hojaHist); add("Repuestos prestados", prestamos.map(p=>({Fecha:p.fecha,"Serie donante":eqSerie(p.donanteId),"Serie receptora":eqSerie(p.receptoraId),Parte:p.parte,Descripción:p.descripcion,Cantidad:p.cantidad,Estado:p.estado,"Pedido Oracle":p.pedidoOracle,"Llegada estimada":p.fechaEstimada,Repuesta:p.fechaRepuesta,Notas:p.notas}))); add("Reportes importados", reportes.map(r=>({"N° reporte":r.numero,Fecha:r.fecha,Cliente:r.cliente,Serie:r.serie,Modelo:r.modelo,Inspector:r.inspector,Tipo:r.tipoMant,Estatus:r.estatus,"Tipo trabajo":r.tipoTrabajo,Repuesto:r.repuesto?"Sí":"No","Daño operativo":r.danoOperativo?"Sí":"No",Horómetro:r.horometro,Causa:r.causa,Trabajo:r.trabajo}))); add("Listas", hojaListas);
     const fecha = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, `TallerPro_copia_${fecha}.xlsx`);
     // copia completa (para restaurar exactamente en el futuro)
-    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes, llantasCfg }, null, 2);
+    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes, llantasCfg, prestamos }, null, 2);
     const blob = new Blob([json], {type:"application/json"});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `TallerPro_copia_${fecha}.json`;
@@ -2634,13 +2777,14 @@ export default function App() {
     </div>
   );
 
-  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, marcarVistoEquipo, marcarVistoOT };
+  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, prestamos, setPrestamos, marcarVistoEquipo, marcarVistoOT };
 
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
     ordenes:      <OrdenesTrabajo setModulo={setModulo}/>,
     mantenimiento:<Mantenimiento setModulo={setModulo}/>,
     llantas:      <Llantas setModulo={setModulo}/>,
+    prestamos:    <PrestamosRepuestos setModulo={setModulo}/>,
     equipos:      <Equipos      setModulo={setModulo}/>,
     clientes:     <Clientes     setModulo={setModulo}/>,
     operatividad: <Operatividad setModulo={setModulo}/>,
@@ -2648,14 +2792,16 @@ export default function App() {
     log:          <LogActividad setModulo={setModulo}/>,
   }[modulo];
 
+  const prestPend = prestamos.filter(p=>p.estado!=="repuesta").length;
   const NavBtn = ({m}) => {
-    const hasAlert = m.id==="ordenes"&&(notifCount>0||otCount>0);
+    const hasAlert = (m.id==="ordenes"&&(notifCount>0||otCount>0)) || (m.id==="prestamos"&&prestPend>0);
     return <button onClick={()=>{setModulo(m.id);setMenuOpen(false);}}
       style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"9px 12px",borderRadius:8,border:"none",background:modulo===m.id?"#f9731618":"transparent",color:modulo===m.id?"#f97316":"#64748b",cursor:"pointer",fontSize:13,fontFamily:"DM Sans,sans-serif",fontWeight:modulo===m.id?700:500,textAlign:"left",width:"100%",marginBottom:3}}>
       <span style={{display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:14}}>{m.icon}</span>{m.label}</span>
       {hasAlert&&<span style={{display:"flex",alignItems:"center",gap:4}}>
         {notifCount>0&&<span style={{background:"#ef4444",borderRadius:"50%",width:8,height:8,display:"inline-block"}}/>}
-        {otCount>0&&<span style={{background:"#ef4444",color:"#fff",borderRadius:20,fontSize:10,fontWeight:700,padding:"1px 6px"}}>{otCount}</span>}
+        {m.id==="ordenes"&&otCount>0&&<span style={{background:"#ef4444",color:"#fff",borderRadius:20,fontSize:10,fontWeight:700,padding:"1px 6px"}}>{otCount}</span>}
+        {m.id==="prestamos"&&prestPend>0&&<span style={{background:"#ef4444",color:"#fff",borderRadius:20,fontSize:10,fontWeight:700,padding:"1px 6px"}}>{prestPend}</span>}
       </span>}
     </button>;
   };
