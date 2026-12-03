@@ -47,8 +47,9 @@ const TIPOS_MANT = [
 // ── VERSIONES ─────────────────────────────────────────────────────────────────
 // Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
 // al principio de CHANGELOG.
-const APP_VERSION = "0.6.0";
+const APP_VERSION = "0.7.0";
 const CHANGELOG = [
+  { v:"0.7.0", fecha:"2026-12-03", cambios:["Control de llantas: detecta los cambios de llanta en los reportes de DocuWare y calcula horas de uso, % consumido y descuento por vida útil","Lista de cambios con lado sin especificar para aclarar con un clic","Catálogo de vidas útiles (se puede importar del Excel) y costos por modelo","Descarga en Excel del control de llantas"] },
   { v:"0.6.0", fecha:"2026-12-03", cambios:["Control de preventivos calculado con los reportes importados de DocuWare","Comparación con el período anterior y navegación hacia atrás para usar reportes antiguos","Crear equipos automáticamente a partir de las series de los reportes","Corrección: identificadores únicos en importaciones masivas"] },
   { v:"0.5.0", fecha:"2026-12-02", cambios:["Importar reportes de DocuWare (Excel o CSV) en el tablero de Mantenimiento","Análisis de reportes: fallas por modelo, causas, inspectores, preventivo vs correctivo","Sistema de versiones"] },
   { v:"0.4.0", fecha:"2026-12-01", cambios:["Tablero de Mantenimiento con gráficos y control de preventivos","Tipo de mantenimiento (preventivo/correctivo) en las OT","Período de facturación por cliente (día de corte)","Frecuencia de preventivo (horas) por equipo"] },
@@ -1854,6 +1855,232 @@ function AnalisisReportes({ reportes, desde, hasta, desdePrev, hastaPrev, mensua
   </div>;
 }
 
+
+// ── LLANTAS ───────────────────────────────────────────────────────────────────
+const TIPOS_LL = { traccion:"Tracción", carga:"Carga", caster:"Caster", delantera:"Delantera", trasera:"Trasera" };
+const LADOS_LL = { izq:"Izquierda", der:"Derecha", central:"Central", ambos:"Ambos", "?":"Sin especificar" };
+const compacto = s => claveTxt(s).replace(/ /g,"");
+const modeloClave = s => compacto(String(s||"").replace(/hand pallet electrico/ig,"").replace(/montacargas?/ig,""));
+
+// Lee el texto de un reporte y devuelve los cambios de llanta que describe.
+function detectarCambiosLlantas(r) {
+  const evs = []; let idx = 0;
+  String(r.trabajo||"").split(/[.;\n]+/).forEach(sentRaw => {
+    const sent = sentRaw.trim(); if (!sent) return;
+    const sl = sinAcentos(sent).toLowerCase();
+    if (!/(llanta|llnata|rueda|caster|rodaja|goma)/.test(sl)) return;
+    if (!/(instal|cambi|reemplaz|mont|coloc)/.test(sl)) return;
+    if (/(requiere|necesita|requerir|solicit|pendiente|cotiz|recomend|se debe|falta)/.test(sl)) return;
+    let prevEv = null;
+    sl.split(/,| y | e /).forEach(cl => {
+      const tieneLlanta = /(llanta|llnata|rueda)/.test(cl);
+      if (!tieneLlanta && /(balinera|rodamiento|tornillo|eje |buje|horquilla|cojinete|\brin\b|rines)/.test(cl)) return;
+      const tipo = /caster/.test(cl) ? "caster" : /tracci/.test(cl) ? "traccion" : /delanter/.test(cl) ? "delantera" : /traser/.test(cl) ? "trasera" : /carga/.test(cl) ? "carga" : null;
+      const izq = /izquierd/.test(cl), der = /derech/.test(cl);
+      if (!tipo) { if (prevEv && prevEv.lado==="?" && (izq||der)) prevEv.lado = izq&&der?"ambos":izq?"izq":"der"; return; }
+      const m = cl.match(/(?:^|\s)([1-4])\s*(?:llanta|llnata|rueda|de caster|de carga|de traccion)/);
+      const cant = m ? Number(m[1]) : /(ambos|ambas|las dos|los dos|\bdos\b)/.test(cl) ? 2 : 1;
+      let lado = tipo==="traccion" ? "central" : (izq&&der) || cant>=2 ? "ambos" : izq ? "izq" : der ? "der" : "?";
+      prevEv = { id:`${r.numero}#${idx++}`, numero:r.numero, fecha:r.fecha, serie:r.serie, modelo:r.modelo, cliente:r.cliente, horometro:r.horometro, tipo, lado, cant, texto:sent.slice(0,220) };
+      evs.push(prevEv);
+    });
+  });
+  return evs;
+}
+
+function buscarVida(catalogo, modelo, tipo) {
+  const k = modeloClave(modelo); if (!k) return null;
+  const delTipo = catalogo.filter(c=>c.tipo===tipo && Number(c.vida)>0);
+  let c = delTipo.find(x=>x.clave===k);
+  if (!c) c = delTipo.filter(x=>x.clave && (k.startsWith(x.clave)||x.clave.startsWith(k))).sort((a,b)=>b.clave.length-a.clave.length)[0];
+  return c || null;
+}
+
+// Calcula, para cada cambio de llanta, cuántas horas duró la llanta que se retiró.
+function calcularLlantas(reportes, cfg) {
+  const catalogo = cfg?.catalogo || [], corr = cfg?.correcciones || {};
+  const inst = [];
+  reportes.forEach(r => detectarCambiosLlantas(r).forEach(ev => {
+    const c = corr[ev.id] || {};
+    if (c.excluir) return;
+    const lado = c.lado || ev.lado;
+    const pos = ev.tipo==="traccion" ? ["central"] : lado==="ambos" ? ["izq","der"] : (lado==="izq"||lado==="der") ? [lado] : [];
+    if (!pos.length) { inst.push({ ...ev, lado, pos:null, estado:"pendiente" }); return; }
+    pos.forEach(p => inst.push({ ...ev, lado, pos:p, hInst:c.hInst!=null&&c.hInst!==""?Number(c.hInst):null }));
+  }));
+  const grupos = {};
+  inst.filter(i=>i.pos).forEach(i => { const k=`${i.serie}|${i.tipo}|${i.pos}`; (grupos[k]||(grupos[k]=[])).push(i); });
+  Object.values(grupos).forEach(g => {
+    g.sort((a,b)=>a.fecha.localeCompare(b.fecha) || (a.horometro??0)-(b.horometro??0));
+    g.forEach((i,n) => {
+      const base = n>0 ? g[n-1].horometro : i.hInst;
+      const horas = (base!=null && i.horometro!=null) ? i.horometro-base : null;
+      i.horas = horas!=null && horas>0 ? Math.round(horas*10)/10 : null;
+      i.base = i.horas==null ? "sinBase" : null;
+      const v = buscarVida(catalogo, i.modelo, i.tipo);
+      i.vida = v ? Number(v.vida) : null; i.costo = v && Number(v.costo)>0 ? Number(v.costo) : null;
+      if (i.horas==null) { i.estado="sinBase"; return; }
+      if (!i.vida) { i.estado="sinVida"; return; }
+      i.consumido = i.horas/i.vida;
+      i.estado = i.consumido>=1 ? "completa" : "antes";
+      if (i.estado==="antes") { i.descPct = Math.round(i.consumido*100); i.clientePct = 100-i.descPct; i.monto = i.costo ? Math.round(i.costo*(1-i.consumido)*100)/100 : null; }
+    });
+  });
+  return inst.sort((a,b)=>b.fecha.localeCompare(a.fecha));
+}
+
+function periodoDe(rango, offset, corte) {
+  const hoy = new Date();
+  if (rango==="fact") { let m = (hoy.getDate()>=corte?hoy.getMonth():hoy.getMonth()-1)-offset; return { desde:new Date(hoy.getFullYear(),m,corte), hasta:new Date(hoy.getFullYear(),m+1,corte) }; }
+  if (rango==="anio") { const y=hoy.getFullYear()-offset; return { desde:new Date(y,0,1), hasta:new Date(y+1,0,1) }; }
+  if (rango==="todo") return { desde:new Date(2000,0,1), hasta:new Date(hoy.getFullYear()+5,0,1) };
+  const hasta = new Date(hoy.getFullYear(),hoy.getMonth(),hoy.getDate()+1-offset*30);
+  return { desde:new Date(hasta.getFullYear(),hasta.getMonth(),hasta.getDate()-30), hasta };
+}
+
+function Llantas({ setModulo }) {
+  const { reportes, clientes, llantasCfg, setLlantasCfg, user, addLog } = useApp();
+  const esAdmin = user.rol==="admin";
+  const [clienteF, setClienteF] = useState("todos");
+  const [rango, setRango] = useState("anio");
+  const [offset, setOffset] = useState(0);
+  const [verTodos, setVerTodos] = useState(false);
+  const [msg, setMsg] = useState("");
+  const clienteSel = clienteF==="todos" ? null : clientes.find(c=>String(c.id)===clienteF);
+  const corte = clienteSel ? Math.min(31, Math.max(1, Number(clienteSel.diaCorteMes)||1)) : 1;
+  const rEf = rango==="fact" && !clienteSel ? "30" : rango;
+  const { desde, hasta } = periodoDe(rEf, offset, corte);
+  const todas = calcularLlantas(reportes, llantasCfg);
+  const cK = clienteSel ? claveTxt(clienteSel.nombre) : null;
+  const filas = todas.filter(f => { const d=fechaLocal(f.fecha); if (d<desde||d>=hasta) return false; if (!cK) return true; const rk=claveTxt(f.cliente); return rk.includes(cK)||cK.includes(rk); });
+  const pendientes = filas.filter(f=>f.estado==="pendiente");
+  const calc = filas.filter(f=>f.estado!=="pendiente");
+  const antes = filas.filter(f=>f.estado==="antes");
+  const completas = filas.filter(f=>f.estado==="completa").length;
+  const sinBase = filas.filter(f=>f.estado==="sinBase").length;
+  const sinVida = filas.filter(f=>f.estado==="sinVida");
+  const montoTotal = antes.reduce((s,f)=>s+(f.monto||0),0);
+  const hayCosto = antes.some(f=>f.monto!=null);
+  const setCorr = (id, patch) => setLlantasCfg(p=>({ ...p, correcciones:{ ...p.correcciones, [id]:{ ...(p.correcciones[id]||{}), ...patch } } }));
+  const setVida = (modelo, tipo, vida, costo) => setLlantasCfg(p=>{ const clave=modeloClave(modelo); const cat=[...p.catalogo]; const i=cat.findIndex(c=>c.clave===clave&&c.tipo===tipo); const nuevo={ modelo, clave, tipo, vida:Number(vida)||0, costo:Number(costo)||0 }; if(i>=0) cat[i]={...cat[i],...nuevo}; else cat.push(nuevo); return { ...p, catalogo:cat }; });
+  const faltanVida = []; { const vistos=new Set(); sinVida.forEach(f=>{ const k=modeloClave(f.modelo)+"|"+f.tipo; if(!vistos.has(k)){ vistos.add(k); faltanVida.push({modelo:f.modelo,tipo:f.tipo}); } }); }
+
+  function importarCatalogo(e) {
+    const file = e.target.files[0]; if (!file) return;
+    const rd = new FileReader();
+    rd.onload = async ev => {
+      try {
+        const XLSX = await import("xlsx");
+        const wb = XLSX.read(new Uint8Array(ev.target.result), { type:"array" });
+        const nombre = wb.SheetNames.find(n=>/cat[aá]logo/i.test(n)) || wb.SheetNames[0];
+        const filasX = XLSX.utils.sheet_to_json(wb.Sheets[nombre], { header:1, defval:"" });
+        const hi = filasX.findIndex(r=>r.some(c=>claveTxt(c)==="modelo") && r.some(c=>/vida/.test(claveTxt(c))));
+        if (hi<0) { setMsg('No encontré las columnas "Modelo", "Tipo" y "Vida Útil".'); return; }
+        const cab = filasX[hi].map(c=>claveTxt(c));
+        const cm=cab.indexOf("modelo"), ct=cab.indexOf("tipo"), cv=cab.findIndex(c=>/vida/.test(c));
+        const map = {}; 
+        filasX.slice(hi+1).forEach(r=>{ const modelo=String(r[cm]||"").trim(); const tipo=claveTxt(r[ct]); const vida=Number(r[cv]); if(!modelo||!TIPOS_LL[tipo]||!(vida>0)) return; map[modeloClave(modelo)+"|"+tipo]={ modelo, clave:modeloClave(modelo), tipo, vida, costo:0 }; });
+        const nuevos = Object.values(map);
+        setLlantasCfg(p=>{ const cat=[...p.catalogo]; nuevos.forEach(n=>{ const i=cat.findIndex(c=>c.clave===n.clave&&c.tipo===n.tipo); if(i>=0) cat[i]={...cat[i],vida:n.vida}; else cat.push(n); }); return {...p,catalogo:cat}; });
+        addLog(`Importó catálogo de llantas (${nuevos.length} modelos/tipos)`);
+        setMsg(`✅ Catálogo importado: ${nuevos.length} combinaciones de modelo y tipo de llanta.`);
+      } catch (err) { setMsg("No se pudo leer el archivo: "+err.message); }
+    };
+    rd.readAsArrayBuffer(file); e.target.value="";
+  }
+  async function descargar() {
+    const XLSX = await import("xlsx");
+    const datos = calc.map(f=>({ Fecha:f.fecha, Cliente:f.cliente, Serie:f.serie, Modelo:f.modelo, Llanta:TIPOS_LL[f.tipo], Lado:LADOS_LL[f.pos]||"", "Horas de uso":f.horas??"", "Vida útil (h)":f.vida??"", "% consumido":f.consumido!=null?Math.round(f.consumido*100):"", "Descuento %":f.descPct??"", "Cliente paga %":f.clientePct??"", "Costo llanta":f.costo??"", "Monto a cobrar":f.monto??"", Estado:({completa:"Vida completa",antes:"Antes de tiempo",sinBase:"Sin cambio previo",sinVida:"Sin vida útil"})[f.estado], "N° reporte":f.numero, Texto:f.texto }));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(datos.length?datos:[{}]), "Llantas");
+    XLSX.writeFile(wb, `Control_llantas_${new Date().toISOString().slice(0,10)}.xlsx`);
+  }
+
+  const colorEst = { completa:"#22c55e", antes:"#ef4444", sinBase:"#64748b", sinVida:"#f59e0b" };
+  const lbl = { completa:"Vida completa", antes:"Antes de tiempo", sinBase:"Sin cambio previo", sinVida:"Sin vida útil" };
+  const pill = (v,l)=><button key={v} onClick={()=>{setRango(v);setOffset(0);}} style={{padding:"4px 14px",borderRadius:20,border:`1px solid ${rango===v?"#f97316":"#1e293b"}`,background:rango===v?"#f9731622":"transparent",color:rango===v?"#f97316":"#64748b",cursor:"pointer",fontSize:12,fontFamily:"DM Sans,sans-serif",fontWeight:600}}>{l}</button>;
+  const kpi=(l,v,c,s)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}</Card>;
+  const th = {padding:"8px 10px",fontWeight:700,whiteSpace:"nowrap"}, td = {padding:"8px 10px",whiteSpace:"nowrap"};
+  const mostradas = verTodos ? calc : calc.slice(0,100);
+
+  return <div>
+    <PageHeader title="Control de llantas" sub={rango!=="todo"?`${fmt(desde.toISOString())} al ${fmt(new Date(hasta.getTime()-86400000).toISOString())}`:"Todo el historial"} onBack={()=>setModulo("dashboard")} action={<Btn variant="secondary" sm onClick={descargar}>⬇️ Descargar Excel</Btn>}/>
+    <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",lineHeight:1.6,marginBottom:14}}>
+      Se calcula con los <b>reportes importados de DocuWare</b>: la app lee el texto de cada reporte, detecta los cambios de llanta y mide cuántas horas duró la llanta que se retiró (diferencia de horómetro con el cambio anterior en la misma posición). <b>Regla:</b> si la llanta duró menos que su vida útil, el descuento es el % de vida que sí cubrió (500 de 2000 h = 25%) y el cliente paga el resto.
+    </div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:12}}>
+      {pill("30","30 días")}{pill("anio","Este año")}{pill("todo","Todo")}{clienteSel&&pill("fact",`Facturación (corte ${corte})`)}
+      <select style={{...iS,width:"auto",padding:"4px 10px",fontSize:12}} value={clienteF} onChange={e=>setClienteF(e.target.value)}>
+        <option value="todos">Todos los clientes</option>
+        {[...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"})).map(c=><option key={c.id} value={String(c.id)}>{c.nombre}</option>)}
+      </select>
+    </div>
+    {rango!=="todo"&&<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:14,flexWrap:"wrap",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>
+      <Btn variant="secondary" sm onClick={()=>setOffset(o=>o+1)}>← Anterior</Btn><span>{offset===0?"Período actual":`Hace ${offset} período${offset>1?"s":""}`}</span>{offset>0&&<Btn variant="secondary" sm onClick={()=>setOffset(o=>o-1)}>Siguiente →</Btn>}
+    </div>}
+    {reportes.length===0&&<EmptyState msg="Primero importá reportes de DocuWare en Mantenimiento → Importar reportes."/>}
+
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:10,marginBottom:18}}>
+      {kpi("Cambios de llanta",filas.length,"#3b82f6")}
+      {kpi("Antes de tiempo",antes.length,"#ef4444","con descuento")}
+      {kpi("Vida completa",completas,"#22c55e")}
+      {kpi("Sin cambio previo",sinBase,"#64748b","no se puede medir")}
+      {kpi("Sin especificar lado",pendientes.length,"#f59e0b","por aclarar")}
+      {hayCosto&&kpi("Cliente paga",`$${montoTotal.toFixed(2)}`,"#8b5cf6","según costos cargados")}
+    </div>
+
+    {pendientes.length>0&&<><SecLabel>Pendientes de aclarar el lado ({pendientes.length})</SecLabel>
+      <Card style={{padding:"10px 14px",marginBottom:18}}>
+        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",marginBottom:8}}>El reporte no dice si la llanta es izquierda o derecha. {esAdmin?"Elegí el lado (queda guardado) o excluí el cambio si no era una llanta.":"Un administrador puede aclararlo."}</div>
+        {pendientes.slice(0,40).map(f=><div key={f.id} style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"8px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
+          <div style={{flex:"1 1 320px"}}><b style={{color:"#f97316"}}>{f.serie}</b> · {TIPOS_LL[f.tipo]} · {fmt(fechaLocal(f.fecha).toISOString())} · Rep. {f.numero}<div style={{color:"#64748b",fontSize:11}}>{f.texto}</div></div>
+          {esAdmin&&<div style={{display:"flex",gap:6}}>{[["izq","Izq."],["der","Der."],["ambos","Ambos"]].map(([v,l])=><Btn key={v} variant="secondary" sm onClick={()=>setCorr(f.id,{lado:v})}>{l}</Btn>)}<Btn variant="danger" sm onClick={()=>setCorr(f.id,{excluir:true})}>Excluir</Btn></div>}
+        </div>)}
+        {pendientes.length>40&&<div style={{fontSize:11,color:"#64748b",marginTop:6}}>Mostrando 40 de {pendientes.length}.</div>}
+      </Card></>}
+
+    <SecLabel>Cambios de llantas ({calc.length})</SecLabel>
+    <Card style={{padding:0,overflowX:"auto",marginBottom:8}}>
+      {calc.length===0?<EmptyState msg="No hay cambios de llanta en este período."/>:
+      <table style={{width:"100%",borderCollapse:"collapse",fontFamily:"DM Sans,sans-serif",fontSize:12,minWidth:820}}>
+        <thead><tr style={{background:"#070d1a",color:"#64748b",textAlign:"left"}}>{["Fecha","Serie","Modelo","Llanta","Horas de uso","Vida (h)","% consumido","Descuento","Cliente paga","Monto","Rep."].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+        <tbody>{mostradas.map((f,i)=><tr key={f.id+f.pos+i} title={f.texto} style={{borderTop:"1px solid #1e293b",color:"#e2e8f0"}}>
+          <td style={td}>{fmt(fechaLocal(f.fecha).toISOString())}</td><td style={{...td,color:"#f97316",fontWeight:700}}>{f.serie}</td><td style={td}>{f.modelo}</td>
+          <td style={td}>{TIPOS_LL[f.tipo]}{f.pos!=="central"?` · ${LADOS_LL[f.pos]}`:""}</td>
+          <td style={td}>{f.horas??"—"}</td><td style={td}>{f.vida??"—"}</td>
+          <td style={td}>{f.estado==="sinBase"?<Badge color="#64748b" sm>Sin cambio previo</Badge>:f.estado==="sinVida"?<Badge color="#f59e0b" sm>Sin vida útil</Badge>:<Badge color={colorEst[f.estado]} sm>{Math.round(f.consumido*100)}%</Badge>}</td>
+          <td style={td}>{f.descPct!=null?`${f.descPct}%`:"—"}</td><td style={td}>{f.clientePct!=null?`${f.clientePct}%`:"—"}</td>
+          <td style={td}>{f.monto!=null?`$${f.monto.toFixed(2)}`:"—"}</td><td style={td}>{f.numero}</td></tr>)}</tbody>
+      </table>}
+    </Card>
+    {calc.length>100&&<div style={{marginBottom:18}}><Btn variant="secondary" sm onClick={()=>setVerTodos(v=>!v)}>{verTodos?"Ver menos":`Ver los ${calc.length}`}</Btn></div>}
+
+    <SecLabel>Vida útil y costo por modelo</SecLabel>
+    <Card style={{padding:"12px 16px",marginBottom:24}}>
+      {esAdmin&&<div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
+        <label style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8"}}>Importar el "Catálogo de Llantas" del Excel de tu jefe: <input type="file" accept=".xlsx,.xls" onChange={importarCatalogo} style={{...iS,width:"auto",marginLeft:6}}/></label>
+      </div>}
+      {msg&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#86efac",marginBottom:8}}>{msg}</div>}
+      {faltanVida.length>0&&<div style={{marginBottom:12}}>
+        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#fdba74",marginBottom:6}}>⚠️ Faltan vidas útiles para estos modelos (sin ellas no se calcula el porcentaje):</div>
+        {faltanVida.map(x=><FilaVida key={x.modelo+x.tipo} modelo={x.modelo} tipo={x.tipo} vida="" costo="" editable={esAdmin} onGuardar={setVida}/>)}
+      </div>}
+      {(llantasCfg.catalogo||[]).length===0?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b"}}>Todavía no hay vidas útiles cargadas.</div>:
+        [...llantasCfg.catalogo].sort((a,b)=>String(a.modelo).localeCompare(String(b.modelo),"es")||a.tipo.localeCompare(b.tipo)).map(c=><FilaVida key={c.clave+c.tipo} modelo={c.modelo} tipo={c.tipo} vida={c.vida} costo={c.costo||""} editable={esAdmin} onGuardar={setVida}/>)}
+    </Card>
+  </div>;
+}
+
+function FilaVida({ modelo, tipo, vida, costo, editable, onGuardar }) {
+  const [v, setV] = useState(vida); const [c, setC] = useState(costo);
+  const sucio = String(v)!==String(vida) || String(c)!==String(costo);
+  return <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"5px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
+    <div style={{flex:"1 1 220px"}}>{modelo} · <b>{TIPOS_LL[tipo]}</b></div>
+    <input disabled={!editable} style={{...iS,width:90,padding:"4px 8px"}} type="number" placeholder="Vida (h)" value={v} onChange={e=>setV(e.target.value)}/>
+    <input disabled={!editable} style={{...iS,width:110,padding:"4px 8px"}} type="number" placeholder="Costo ($)" value={c} onChange={e=>setC(e.target.value)}/>
+    {editable&&sucio&&<Btn sm onClick={()=>onGuardar(modelo,tipo,v,c)}>Guardar</Btn>}
+  </div>;
+}
+
 // ── OPERATIVIDAD ──────────────────────────────────────────────────────────────
 function Operatividad({ setModulo }) {
   const { clientes, equipos, estadosEquipo } = useApp();
@@ -2141,6 +2368,7 @@ const MODULOS = [
   { id:"dashboard",    icon:"◉",  label:"Dashboard"          },
   { id:"ordenes",      icon:"📌", label:"Órdenes de Trabajo" },
   { id:"mantenimiento",icon:"🛠", label:"Mantenimiento"      },
+  { id:"llantas",      icon:"🛞", label:"Llantas"            },
   { id:"equipos",      icon:"🏗", label:"Equipos"            },
   { id:"clientes",     icon:"👥", label:"Clientes"           },
   { id:"operatividad", icon:"📊", label:"Operatividad"       },
@@ -2165,6 +2393,7 @@ export default function App() {
   const [etiquetasCliente, setEtiquetasCliente] = useState(S_ETIQUETAS_CLIENTE);
   const [vistos,           setVistos]           = useState({});
   const [reportes,         setReportes]         = useState([]);
+  const [llantasCfg,       setLlantasCfg]       = useState({ catalogo:[], correcciones:{} });
   const [menuOpen,         setMenuOpen]         = useState(false);
   const [verVersiones,     setVerVersiones]     = useState(false);
 
@@ -2261,6 +2490,7 @@ export default function App() {
             if (s.etiquetasCliente) setEtiquetasCliente(s.etiquetasCliente);
             if (s.vistos) setVistos(s.vistos);
             if (s.reportes) setReportes(s.reportes);
+            if (s.llantasCfg) setLlantasCfg({ catalogo:[], correcciones:{}, ...s.llantasCfg });
           }
           break;
         }
@@ -2297,12 +2527,12 @@ export default function App() {
     const t = setTimeout(() => {
       supabase.from(STATE_TABLE).upsert({
         id: STATE_ROW_ID,
-        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
+        data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
         updated_at: new Date().toISOString(),
       }).then(({ error }) => { if (error) console.error("Error guardando en Supabase:", error); });
     }, 600);
     return () => clearTimeout(t);
-  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, loaded]);
+  }, [clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg, loaded]);
 
   function addLog(accion,detalle=""){setLog(prev=>[...prev,{id:uid(),usuarioId:user?.id,accion,detalle,fecha:new Date().toISOString()}]);}
   function marcarVistoEquipo(equipoId){
@@ -2325,7 +2555,7 @@ export default function App() {
     if(!supabase) return;
     const { error } = await supabase.from(STATE_TABLE).upsert({
       id: STATE_ROW_ID,
-      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes },
+      data: { clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, notificaciones, etiquetasCliente, vistos, reportes, llantasCfg },
       updated_at: new Date().toISOString(),
     });
     if(error) console.error("Error guardando en Supabase:", error);
@@ -2354,7 +2584,7 @@ export default function App() {
     const fecha = new Date().toISOString().slice(0,10);
     XLSX.writeFile(wb, `TallerPro_copia_${fecha}.xlsx`);
     // copia completa (para restaurar exactamente en el futuro)
-    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes }, null, 2);
+    const json = JSON.stringify({ exportadoEn:new Date().toISOString(), clientes, equipos, ordenesTrabajos, log, tiposEquipo, modelosPorTipo, marcasPorTipo, ubicaciones, estadosEquipo, etiquetasCliente, reportes, llantasCfg }, null, 2);
     const blob = new Blob([json], {type:"application/json"});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `TallerPro_copia_${fecha}.json`;
@@ -2404,12 +2634,13 @@ export default function App() {
     </div>
   );
 
-  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, marcarVistoEquipo, marcarVistoOT };
+  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, marcarVistoEquipo, marcarVistoOT };
 
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
     ordenes:      <OrdenesTrabajo setModulo={setModulo}/>,
     mantenimiento:<Mantenimiento setModulo={setModulo}/>,
+    llantas:      <Llantas setModulo={setModulo}/>,
     equipos:      <Equipos      setModulo={setModulo}/>,
     clientes:     <Clientes     setModulo={setModulo}/>,
     operatividad: <Operatividad setModulo={setModulo}/>,
