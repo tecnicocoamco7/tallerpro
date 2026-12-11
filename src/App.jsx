@@ -47,8 +47,9 @@ const TIPOS_MANT = [
 // ── VERSIONES ─────────────────────────────────────────────────────────────────
 // Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
 // al principio de CHANGELOG.
-const APP_VERSION = "0.8.0";
+const APP_VERSION = "0.9.0";
 const CHANGELOG = [
+  { v:"0.9.0", fecha:"2026-12-10", cambios:["Usuarios: ahora se pueden eliminar definitivamente (además de desactivar)","Navegación: al tocar una serie se abre el perfil del equipo, y desde el equipo se abre el perfil del cliente (y al revés)","Mantenimiento: cargar la frecuencia de preventivo (ej. 250 h) a todos los equipos de un cliente de una vez"] },
   { v:"0.8.0", fecha:"2026-12-03", cambios:["Repuestos prestados entre máquinas: donante, receptora, número de parte, estado de la reposición, pedido de Oracle y recordatorios por antigüedad","Aviso en el menú con la cantidad de repuestos por reponer","Operatividad: elegir un cliente específico, todos, o solo los de alquiler"] },
   { v:"0.7.0", fecha:"2026-12-03", cambios:["Control de llantas: detecta los cambios de llanta en los reportes de DocuWare y calcula horas de uso, % consumido y descuento por vida útil","Lista de cambios con lado sin especificar para aclarar con un clic","Catálogo de vidas útiles (se puede importar del Excel) y costos por modelo","Descarga en Excel del control de llantas"] },
   { v:"0.6.0", fecha:"2026-12-03", cambios:["Control de preventivos calculado con los reportes importados de DocuWare","Comparación con el período anterior y navegación hacia atrás para usar reportes antiguos","Crear equipos automáticamente a partir de las series de los reportes","Corrección: identificadores únicos en importaciones masivas"] },
@@ -94,6 +95,20 @@ const S_NOTIF    = {};
 const S_ETIQUETAS_CLIENTE = ["Alquiler", "Cliente propio"];
 
 // ── UI BASE ───────────────────────────────────────────────────────────────────
+function SerieLink({ serie, id, children, style }) {
+  const { equipos, irAEquipo } = useApp();
+  const eq = id ? equipos.find(e=>e.id===id) : equipos.find(e=>String(e.serie||"").toUpperCase().trim()===String(serie||"").toUpperCase().trim());
+  const txt = children ?? serie;
+  if(!eq) return <>{txt}</>;
+  return <span title="Ver perfil del equipo" onClick={ev=>{ev.stopPropagation();irAEquipo(eq.id);}} style={{cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted",textUnderlineOffset:3,...style}}>{txt}</span>;
+}
+function ClienteLink({ id, children, style }) {
+  const { clientes, irACliente } = useApp();
+  const c = clientes.find(x=>x.id===id);
+  const txt = children ?? c?.nombre;
+  if(!c) return <>{txt||"—"}</>;
+  return <span title="Ver perfil del cliente" onClick={ev=>{ev.stopPropagation();irACliente(c.id);}} style={{cursor:"pointer",textDecoration:"underline",textDecorationStyle:"dotted",textUnderlineOffset:3,...style}}>{txt}</span>;
+}
 const iS = { background:"#070d1a", border:"1px solid #1e293b", borderRadius:8, color:"#e2e8f0", padding:"9px 12px", fontSize:13, fontFamily:"DM Sans,sans-serif", outline:"none", width:"100%", boxSizing:"border-box" };
 
 function Badge({ color="#64748b", children, sm }) {
@@ -317,7 +332,7 @@ function OTDetalle({ ot, onClose }) {
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginBottom:16 }}>
-        {[["Equipo",eq?`${eq.marca} ${eq.modelo}`:"—"],["Serie",eq?.serie||"—"],["Cliente",cli?.nombre||"—"],["Técnico",tec?.nombre||"Sin asignar"],["Tipo",TIPOS_MANT.find(t=>t.id===ot.tipoMantenimiento)?.label||"Sin clasificar"],["Horómetro",ot.horometro?`${ot.horometro} h`:"—"],["Creado por",creador?.nombre||"—"],["Abierta",fmtDT(ot.fecha)],["Cerrada",ot.fechaCierre?fmtDT(ot.fechaCierre):"—"]].map(([l,v])=>(
+        {[["Equipo",eq?`${eq.marca} ${eq.modelo}`:"—"],["Serie",eq?<SerieLink id={eq.id}>{eq.serie}</SerieLink>:"—"],["Cliente",cli?<ClienteLink id={cli.id}/>:"—"],["Técnico",tec?.nombre||"Sin asignar"],["Tipo",TIPOS_MANT.find(t=>t.id===ot.tipoMantenimiento)?.label||"Sin clasificar"],["Horómetro",ot.horometro?`${ot.horometro} h`:"—"],["Creado por",creador?.nombre||"—"],["Abierta",fmtDT(ot.fecha)],["Cerrada",ot.fechaCierre?fmtDT(ot.fechaCierre):"—"]].map(([l,v])=>(
           <div key={l} style={{ padding:"8px 0", borderBottom:"1px solid #1e293b" }}>
             <div style={{ fontFamily:"DM Sans,sans-serif", color:"#64748b", fontSize:11, fontWeight:600, textTransform:"uppercase" }}>{l}</div>
             <div style={{ fontFamily:"DM Sans,sans-serif", color:"#e2e8f0", fontSize:13, marginTop:2 }}>{v}</div>
@@ -432,7 +447,7 @@ function Dashboard({ setModulo }) {
         </div>
         {(cli||eq)&&<div style={{ display:"flex", flexWrap:"wrap", gap:"4px 14px", alignItems:"center", marginBottom:8, padding:"6px 10px", background:"#070d1a", borderRadius:8 }}>
           {cli&&<span style={{ fontFamily:"Syne,sans-serif", fontWeight:800, color:"#f1f5f9", fontSize:15 }}>👤 {cli.nombre}</span>}
-          {eq&&<span style={{ fontFamily:"Syne,sans-serif", fontWeight:800, color:"#f97316", fontSize:15 }}>🔧 {eq.serie}</span>}
+          {eq&&<span style={{ fontFamily:"Syne,sans-serif", fontWeight:800, color:"#f97316", fontSize:15 }}>🔧 <SerieLink id={eq.id}>{eq.serie}</SerieLink></span>}
         </div>}
         <div style={{ fontFamily:"DM Sans,sans-serif", color:"#64748b", fontSize:12, display:"flex", flexWrap:"wrap", gap:"2px 10px" }}>
           {eq&&<span>{eq.marca} {eq.modelo}</span>}
@@ -632,7 +647,7 @@ function OrdenesTrabajo({ setModulo }) {
                   <Badge color={dias>=30?"#ef4444":dias>=7?"#f59e0b":"#22c55e"} sm>{dias}d</Badge>
                 </div>
                 <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:12,display:"flex",flexWrap:"wrap",gap:"3px 12px"}}>
-                  {eq&&<span>🔧 {eq.marca} {eq.modelo} — {eq.serie}</span>}
+                  {eq&&<span>🔧 {eq.marca} {eq.modelo} — <SerieLink id={eq.id}>{eq.serie}</SerieLink></span>}
                   {cli&&<span>👤 {cli.nombre}</span>}
                   {tec&&<span>🛠 {tec.nombre}</span>}
                   {creador&&<span>✍️ {creador.nombre}</span>}
@@ -658,6 +673,8 @@ function OrdenesTrabajo({ setModulo }) {
 function Equipos({ setModulo }) {
   const { equipos, setEquipos, clientes, estadosEquipo, setEstadosEquipo, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, user, addLog, vistos } = useApp();
   const [perfilId,    setPerfilId]    = useState(null);
+  const { navTarget, limpiarNav } = useApp();
+  useEffect(()=>{ if(navTarget?.tipo==="equipo"){ setPerfilId(navTarget.id); limpiarNav(); } },[navTarget]);
   const [form,        setForm]        = useState(null);
   const [gestorTipos, setGestorTipos] = useState(false);
   const [gestorMod,   setGestorMod]   = useState(false);
@@ -679,7 +696,7 @@ function Equipos({ setModulo }) {
   const desgloseOperativos  = tiposEquipo.map(t=>({tipo:t,count:equipos.filter(e=>e.tipo===t&&e.estado==="operativo").length})).filter(x=>x.count>0);
   const desgloseInoperativos= tiposEquipo.map(t=>({tipo:t,count:equipos.filter(e=>e.tipo===t&&e.estado!=="operativo").length})).filter(x=>x.count>0);
 
-  if (perfilId) return <PerfilEquipo equipoId={perfilId} onVolver={()=>setPerfilId(null)} setModulo={setModulo}/>;
+  if (perfilId) return <PerfilEquipo key={perfilId} equipoId={perfilId} onVolver={()=>setPerfilId(null)} setModulo={setModulo}/>;
 
   const modelosDelTipo = filtroTipo!=="todos" ? ordenAlfa(modelosPorTipo[filtroTipo]||[]) : [];
   const marcasDelTipo = filtroTipo!=="todos" ? ordenAlfa(marcasPorTipo[filtroTipo]||[]) : [];
@@ -911,7 +928,7 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
 
     <Card style={{marginBottom:16}}>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-        {[["Tipo",eq.tipo],["Marca",eq.marca],["Modelo",eq.modelo],["Serie",eq.serie],["Horómetro",eq.horometro?`${eq.horometro} h`:"—"],["Cliente",cliente?.nombre||"—"],["Ubicación",eq.ubicacion||"—"],["Ingreso",fmt(eq.fechaIngreso)]].map(([l,v])=>(
+        {[["Tipo",eq.tipo],["Marca",eq.marca],["Modelo",eq.modelo],["Serie",eq.serie],["Horómetro",eq.horometro?`${eq.horometro} h`:"—"],["Cliente",cliente?<ClienteLink id={cliente.id} style={{color:"#f97316",fontWeight:700}}/>:"—"],["Ubicación",eq.ubicacion||"—"],["Ingreso",fmt(eq.fechaIngreso)]].map(([l,v])=>(
           <div key={l} style={{padding:"8px 0",borderBottom:"1px solid #1e293b"}}>
             <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:11,fontWeight:600,textTransform:"uppercase"}}>{l}</div>
             <div style={{fontFamily:"DM Sans,sans-serif",color:"#e2e8f0",fontSize:13,marginTop:2}}>{v}</div>
@@ -924,15 +941,15 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
     {(eq.tipo==="Montacargas"&&eq.esElectrico&&(eq.bateriaAsignadaId||eq.cargadorAsignadoId))&&<Card style={{marginBottom:16}}>
       <SecLabel>Componentes asignados</SecLabel>
       <div style={{display:"flex",flexDirection:"column",gap:8,marginTop:10}}>
-        {eq.bateriaAsignadaId&&(()=>{const b=equipos.find(x=>x.id===eq.bateriaAsignadaId);return b?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0"}}>🔋 Batería: {b.marca} {b.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}>{b.serie}</span></div>:null;})()}
-        {eq.cargadorAsignadoId&&(()=>{const c=equipos.find(x=>x.id===eq.cargadorAsignadoId);return c?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0"}}>🔌 Cargador: {c.marca} {c.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}>{c.serie}</span></div>:null;})()}
+        {eq.bateriaAsignadaId&&(()=>{const b=equipos.find(x=>x.id===eq.bateriaAsignadaId);return b?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0"}}>🔋 Batería: {b.marca} {b.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}><SerieLink id={b.id}>{b.serie}</SerieLink></span></div>:null;})()}
+        {eq.cargadorAsignadoId&&(()=>{const c=equipos.find(x=>x.id===eq.cargadorAsignadoId);return c?<div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0"}}>🔌 Cargador: {c.marca} {c.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}><SerieLink id={c.id}>{c.serie}</SerieLink></span></div>:null;})()}
       </div>
     </Card>}
     {(eq.tipo==="Batería"||eq.tipo==="Cargador")&&(()=>{
       const m=equipos.find(x=>x.tipo==="Montacargas"&&x.esElectrico&&(x.bateriaAsignadaId===eq.id||x.cargadorAsignadoId===eq.id));
       return m?<Card style={{marginBottom:16}}>
         <SecLabel>Asignado a</SecLabel>
-        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0",marginTop:10}}>🏗 Montacargas: {m.marca} {m.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}>{m.serie}</span></div>
+        <div style={{fontFamily:"DM Sans,sans-serif",fontSize:13,color:"#e2e8f0",marginTop:10}}>🏗 Montacargas: {m.marca} {m.modelo} — Serie: <span style={{color:"#f97316",fontWeight:700}}><SerieLink id={m.id}>{m.serie}</SerieLink></span></div>
       </Card>:null;
     })()}
 
@@ -1078,6 +1095,8 @@ function Clientes({ setModulo }) {
   const { clientes, setClientes, equipos, user, addLog, etiquetasCliente, setEtiquetasCliente } = useApp();
   const [form,         setForm]         = useState(null);
   const [ver,          setVer]          = useState(null);
+  const { navTarget, limpiarNav } = useApp();
+  useEffect(()=>{ if(navTarget?.tipo==="cliente"){ const c=clientes.find(x=>x.id===navTarget.id); if(c) setVer(c); limpiarNav(); } },[navTarget]);
   const [gestorEtiq,   setGestorEtiq]   = useState(false);
   const esAdmin = user.rol==="admin";
   const clientesOrdenados = [...clientes].sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),"es",{sensitivity:"base"}));
@@ -1186,18 +1205,18 @@ function ClienteDetalle({ cliente: c, onEdit }) {
         <div key={mtc.id} style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,padding:"10px 8px",background:"#0d1525",border:"1px solid #1e293b",borderRadius:8,marginBottom:8,alignItems:"center"}}>
           <div>
             <div style={{fontFamily:"DM Sans,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:13}}>{mtc.marca} {mtc.modelo}</div>
-            <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}>{mtc.serie}</div>
+            <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}><SerieLink id={mtc.id}>{mtc.serie}</SerieLink></div>
           </div>
           <div>
             {bat ? <>
               <div style={{fontFamily:"DM Sans,sans-serif",fontWeight:600,color:"#e2e8f0",fontSize:13}}>{bat.marca} {bat.modelo}</div>
-              <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}>{bat.serie}</div>
+              <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}><SerieLink id={bat.id}>{bat.serie}</SerieLink></div>
             </> : <span style={{color:"#475569",fontSize:12}}>—</span>}
           </div>
           <div>
             {car ? <>
               <div style={{fontFamily:"DM Sans,sans-serif",fontWeight:600,color:"#e2e8f0",fontSize:13}}>{car.marca} {car.modelo}</div>
-              <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}>{car.serie}</div>
+              <div style={{fontFamily:"DM Sans,sans-serif",color:"#f97316",fontSize:11}}><SerieLink id={car.id}>{car.serie}</SerieLink></div>
             </> : <span style={{color:"#475569",fontSize:12}}>—</span>}
           </div>
         </div>
@@ -1210,7 +1229,7 @@ function ClienteDetalle({ cliente: c, onEdit }) {
       return <div key={eq.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:"1px solid #1e293b"}}>
         <div>
           <div style={{fontFamily:"DM Sans,sans-serif",fontWeight:600,color:"#f1f5f9",fontSize:13}}>{eq.marca} {eq.modelo}</div>
-          <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:11}}>{eq.tipo} · Serie: {eq.serie} · {eq.ubicacion}</div>
+          <div style={{fontFamily:"DM Sans,sans-serif",color:"#64748b",fontSize:11}}>{eq.tipo} · Serie: <SerieLink id={eq.id} style={{color:"#f97316"}}>{eq.serie}</SerieLink> · {eq.ubicacion}</div>
         </div>
         <Badge color={est.color} sm>{est.label}</Badge>
       </div>;
@@ -1422,7 +1441,8 @@ function ImportarEquiposExcel({ cliente, onClose }) {
 
 // ── TABLERO DE MANTENIMIENTO ──────────────────────────────────────────────────
 function Mantenimiento({ setModulo }) {
-  const { ordenesTrabajos, equipos, clientes, usuarios, reportes, user } = useApp();
+  const { ordenesTrabajos, equipos, setEquipos, clientes, usuarios, reportes, user, addLog } = useApp();
+  const [bulk, setBulk] = useState({ clienteId:"", modelo:"", horas:"", soloVacios:true });
   const [importarRep, setImportarRep] = useState(false);
   const [rango, setRango] = useState("30");
   const [clienteF, setClienteF] = useState("todos");
@@ -1569,7 +1589,7 @@ function Mantenimiento({ setModulo }) {
           {topEquipos.length===0?<EmptyState msg="Sin datos."/>:topEquipos.map(x=>(
             <div key={x.eq.id} style={{marginBottom:10}}>
               <div style={{display:"flex",justifyContent:"space-between",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
-                <span><b style={{color:"#f97316"}}>{x.eq.serie}</b> · {x.eq.marca} {x.eq.modelo}</span><span>{x.n} <span style={{color:"#64748b"}}>({x.c} corr.)</span></span>
+                <span><b style={{color:"#f97316"}}><SerieLink id={x.eq.id}>{x.eq.serie}</SerieLink></b> · {x.eq.marca} {x.eq.modelo}</span><span>{x.n} <span style={{color:"#64748b"}}>({x.c} corr.)</span></span>
               </div>
               <div style={{display:"flex",marginTop:3}}>{barra(x.n,maxEq,"#3b82f6")}</div>
             </div>))}
@@ -1593,6 +1613,37 @@ function Mantenimiento({ setModulo }) {
     <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#64748b",marginBottom:10,lineHeight:1.5}}>
       Se calcula con la frecuencia de cada equipo (campo "Preventivo cada (h)") y el horómetro del último mantenimiento preventivo, ya sea un <b>reporte de DocuWare importado</b> (se une por número de serie) o una OT preventiva cerrada. Las horas actuales son el mayor valor entre el horómetro del equipo y el del último reporte.
     </div>
+    {user.rol==="admin"&&(()=>{
+      const cid = bulk.clienteId || (clienteSel?clienteSel.id:"");
+      const base = equipos.filter(e=>String(e.clienteId)===String(cid)&&e.tipo!=="Batería"&&e.tipo!=="Cargador");
+      const modelos = [...new Set(base.map(e=>e.modelo).filter(Boolean))].sort();
+      const objetivo = base.filter(e=>(!bulk.modelo||e.modelo===bulk.modelo)&&(!bulk.soloVacios||!e.frecuenciaMant));
+      const h = Number(bulk.horas);
+      const aplicar = () => {
+        if(!(h>0)||!objetivo.length) return;
+        if(!window.confirm(`Poner "Preventivo cada ${h} h" a ${objetivo.length} equipo(s)?`)) return;
+        const ids = new Set(objetivo.map(e=>e.id));
+        setEquipos(equipos.map(e=>ids.has(e.id)?{...e,frecuenciaMant:String(h)}:e));
+        addLog(`Frecuencia de preventivo ${h} h cargada a ${objetivo.length} equipos`);
+        setBulk(b=>({...b,horas:""}));
+      };
+      return <Card style={{marginBottom:12}}>
+        <div style={{fontFamily:"Syne,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:13,marginBottom:8}}>⚙️ Cargar frecuencia de preventivo a varios equipos</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+          <select value={cid} onChange={e=>setBulk({...bulk,clienteId:e.target.value,modelo:""})} style={{...iS,width:"auto",minWidth:160}}>
+            <option value="">Elegí cliente…</option>
+            {clientes.map(c=><option key={c.id} value={c.id}>{c.nombre}</option>)}
+          </select>
+          <select value={bulk.modelo} onChange={e=>setBulk({...bulk,modelo:e.target.value})} style={{...iS,width:"auto",minWidth:140}}>
+            <option value="">Todos los modelos</option>
+            {modelos.map(m=><option key={m} value={m}>{m}</option>)}
+          </select>
+          <input type="number" min="1" placeholder="Cada (h)" value={bulk.horas} onChange={e=>setBulk({...bulk,horas:e.target.value})} style={{...iS,width:110}}/>
+          <label style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#94a3b8",display:"flex",gap:6,alignItems:"center"}}><input type="checkbox" checked={bulk.soloVacios} onChange={e=>setBulk({...bulk,soloVacios:e.target.checked})}/>Solo los que no tienen frecuencia</label>
+          <Btn sm onClick={aplicar} disabled={!cid||!(h>0)||!objetivo.length}>Aplicar a {cid?objetivo.length:0} equipo{objetivo.length===1?"":"s"}</Btn>
+        </div>
+      </Card>;
+    })()}
     {control.length===0?<EmptyState msg='Ningún equipo tiene frecuencia de preventivo cargada todavía. Editá un equipo y completá "Preventivo cada (h)".'/>:<>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
         {["REALIZAR","PRÓXIMO","AL DÍA","SIN DATOS"].map(e=><Badge key={e} color={colorEst[e]}>{e}: {cnt(e)}</Badge>)}
@@ -1604,7 +1655,7 @@ function Mantenimiento({ setModulo }) {
           </tr></thead>
           <tbody>{control.map(c=>(
             <tr key={c.eq.id} style={{borderTop:"1px solid #1e293b",color:"#e2e8f0"}}>
-              <td style={{padding:"8px 10px",color:"#f97316",fontWeight:700}}>{c.eq.serie}</td>
+              <td style={{padding:"8px 10px",color:"#f97316",fontWeight:700}}><SerieLink id={c.eq.id}>{c.eq.serie}</SerieLink></td>
               <td style={{padding:"8px 10px"}}>{c.eq.marca} {c.eq.modelo}</td>
               <td style={{padding:"8px 10px"}}>{clientes.find(x=>x.id===c.eq.clienteId)?.nombre||"—"}</td>
               <td style={{padding:"8px 10px"}}>{c.freq}</td>
@@ -2034,7 +2085,7 @@ function Llantas({ setModulo }) {
       <Card style={{padding:"10px 14px",marginBottom:18}}>
         <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",marginBottom:8}}>El reporte no dice si la llanta es izquierda o derecha. {esAdmin?"Elegí el lado (queda guardado) o excluí el cambio si no era una llanta.":"Un administrador puede aclararlo."}</div>
         {pendientes.slice(0,40).map(f=><div key={f.id} style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",padding:"8px 0",borderTop:"1px solid #1e293b",fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0"}}>
-          <div style={{flex:"1 1 320px"}}><b style={{color:"#f97316"}}>{f.serie}</b> · {TIPOS_LL[f.tipo]} · {fmt(fechaLocal(f.fecha).toISOString())} · Rep. {f.numero}<div style={{color:"#64748b",fontSize:11}}>{f.texto}</div></div>
+          <div style={{flex:"1 1 320px"}}><b style={{color:"#f97316"}}><SerieLink serie={f.serie}/></b> · {TIPOS_LL[f.tipo]} · {fmt(fechaLocal(f.fecha).toISOString())} · Rep. {f.numero}<div style={{color:"#64748b",fontSize:11}}>{f.texto}</div></div>
           {esAdmin&&<div style={{display:"flex",gap:6}}>{[["izq","Izq."],["der","Der."],["ambos","Ambos"]].map(([v,l])=><Btn key={v} variant="secondary" sm onClick={()=>setCorr(f.id,{lado:v})}>{l}</Btn>)}<Btn variant="danger" sm onClick={()=>setCorr(f.id,{excluir:true})}>Excluir</Btn></div>}
         </div>)}
         {pendientes.length>40&&<div style={{fontSize:11,color:"#64748b",marginTop:6}}>Mostrando 40 de {pendientes.length}.</div>}
@@ -2046,7 +2097,7 @@ function Llantas({ setModulo }) {
       <table style={{width:"100%",borderCollapse:"collapse",fontFamily:"DM Sans,sans-serif",fontSize:12,minWidth:820}}>
         <thead><tr style={{background:"#070d1a",color:"#64748b",textAlign:"left"}}>{["Fecha","Serie","Modelo","Llanta","Horas de uso","Vida (h)","% consumido","Descuento","Cliente paga","Monto","Rep."].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
         <tbody>{mostradas.map((f,i)=><tr key={f.id+f.pos+i} title={f.texto} style={{borderTop:"1px solid #1e293b",color:"#e2e8f0"}}>
-          <td style={td}>{fmt(fechaLocal(f.fecha).toISOString())}</td><td style={{...td,color:"#f97316",fontWeight:700}}>{f.serie}</td><td style={td}>{f.modelo}</td>
+          <td style={td}>{fmt(fechaLocal(f.fecha).toISOString())}</td><td style={{...td,color:"#f97316",fontWeight:700}}><SerieLink serie={f.serie}/></td><td style={td}>{f.modelo}</td>
           <td style={td}>{TIPOS_LL[f.tipo]}{f.pos!=="central"?` · ${LADOS_LL[f.pos]}`:""}</td>
           <td style={td}>{f.horas??"—"}</td><td style={td}>{f.vida??"—"}</td>
           <td style={td}>{f.estado==="sinBase"?<Badge color="#64748b" sm>Sin cambio previo</Badge>:f.estado==="sinVida"?<Badge color="#f59e0b" sm>Sin vida útil</Badge>:<Badge color={colorEst[f.estado]} sm>{Math.round(f.consumido*100)}%</Badge>}</td>
@@ -2149,9 +2200,9 @@ function PrestamosRepuestos({ setModulo }) {
             <div style={{flex:"1 1 320px"}}>
               <div style={{fontFamily:"Syne,sans-serif",fontWeight:700,color:"#f1f5f9",fontSize:14}}>{p.descripcion||"Repuesto"}{p.parte&&<span style={{fontFamily:"DM Sans,sans-serif",color:"#94a3b8",fontWeight:500,fontSize:12}}> · Parte {p.parte}</span>}{p.cantidad>1&&<span style={{color:"#94a3b8",fontSize:12}}> × {p.cantidad}</span>}</div>
               <div style={{fontFamily:"DM Sans,sans-serif",fontSize:12,color:"#e2e8f0",marginTop:4}}>
-                <span style={{color:"#ef4444"}}>Donó:</span> <b style={{color:"#f97316"}}>{d?.serie||"—"}</b> {d&&`(${d.marca||""} ${d.modelo||""})`.trim()}{cd&&<span style={{color:"#64748b"}}> · {cd.nombre}</span>}
+                <span style={{color:"#ef4444"}}>Donó:</span> <b style={{color:"#f97316"}}>{d?<SerieLink id={d.id}>{d.serie}</SerieLink>:"—"}</b> {d&&`(${d.marca||""} ${d.modelo||""})`.trim()}{cd&&<span style={{color:"#64748b"}}> · {cd.nombre}</span>}
                 <span style={{color:"#64748b"}}> → </span>
-                <span style={{color:"#22c55e"}}>Recibió:</span> <b style={{color:"#f97316"}}>{r?.serie||"—"}</b> {r&&`(${r.marca||""} ${r.modelo||""})`.trim()}
+                <span style={{color:"#22c55e"}}>Recibió:</span> <b style={{color:"#f97316"}}>{r?<SerieLink id={r.id}>{r.serie}</SerieLink>:"—"}</b> {r&&`(${r.marca||""} ${r.modelo||""})`.trim()}
               </div>
               <div style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:"#64748b",marginTop:4,display:"flex",gap:"2px 12px",flexWrap:"wrap"}}>
                 <span>📅 {fmt(fechaLocal(p.fecha).toISOString())}</span>
@@ -2353,6 +2404,14 @@ function Usuarios({ setModulo }) {
     setUsuarios(usuarios.map(x=>x.id===u.id?{...x,activo:false}:x));
     addLog(`Desactivó usuario: ${u.nombre}`);
   }
+  async function eliminar(u){
+    if(!window.confirm(`¿Eliminar definitivamente a ${u.nombre}?\n\nPerderá el acceso y no se puede deshacer. Si solo querés quitarle el acceso por un tiempo, usá "Desactivar".`)) return;
+    const { data: res, error } = await supabase.functions.invoke("create-user", { body: { accion:"eliminar", userId:u.id } });
+    const errMsg = error?.message || res?.error;
+    if(errMsg){ addLog("Error al eliminar usuario", errMsg); window.alert("No se pudo eliminar: "+errMsg+"\n\n(Si dice que la acción no existe, falta actualizar la función en Supabase.)"); return; }
+    setUsuarios(usuarios.filter(x=>x.id!==u.id));
+    addLog(`Eliminó usuario: ${u.nombre}`);
+  }
   async function reactivar(u){
     const { error } = await supabase.from("profiles").update({ activo:true }).eq("id", u.id);
     if(error){ addLog("Error al reactivar usuario", error.message); return; }
@@ -2392,6 +2451,7 @@ function Usuarios({ setModulo }) {
             {u.id!==user.id&&<Btn variant="secondary" sm onClick={()=>setForm(u)}>Editar</Btn>}
             {u.id!==user.id&&u.activo&&<Btn variant="danger" sm onClick={()=>desactivar(u)}>Desactivar</Btn>}
             {u.id!==user.id&&!u.activo&&<Btn variant="success" sm onClick={()=>reactivar(u)}>Reactivar</Btn>}
+            {u.id!==user.id&&<Btn variant="danger" sm onClick={()=>eliminar(u)}>🗑 Eliminar</Btn>}
           </div>
         </div>
       </Card>)}
@@ -2520,6 +2580,7 @@ const MODULOS = [
 export default function App() {
   const [user,             setUser]             = useState(null);
   const [modulo,           setModulo]           = useState("dashboard");
+  const [navTarget,        setNavTarget]        = useState(null);
   const [usuarios,         setUsuarios]         = useState(S_USUARIOS);
   const [clientes,         setClientes]         = useState(S_CLIENTES);
   const [equipos,          setEquipos]          = useState(S_EQUIPOS);
@@ -2777,7 +2838,10 @@ export default function App() {
     </div>
   );
 
-  const ctx = { user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, prestamos, setPrestamos, marcarVistoEquipo, marcarVistoOT };
+  const irAEquipo = id => { setNavTarget({tipo:"equipo",id,n:Date.now()}); setModulo("equipos"); };
+  const irACliente = id => { setNavTarget({tipo:"cliente",id,n:Date.now()}); setModulo("clientes"); };
+  const limpiarNav = () => setNavTarget(null);
+  const ctx = { navTarget, irAEquipo, irACliente, limpiarNav, user, usuarios, setUsuarios, clientes, setClientes, equipos, setEquipos, ordenesTrabajos, setOrdenesTrabajo, log, addLog, tiposEquipo, setTiposEquipo, modelosPorTipo, setModelosPorTipo, marcasPorTipo, setMarcasPorTipo, ubicaciones, setUbicaciones, estadosEquipo, setEstadosEquipo, notificaciones, setNotificaciones, etiquetasCliente, setEtiquetasCliente, vistos, setVistos, reportes, setReportes, llantasCfg, setLlantasCfg, prestamos, setPrestamos, marcarVistoEquipo, marcarVistoOT };
 
   const vista = {
     dashboard:    <Dashboard    setModulo={setModulo}/>,
