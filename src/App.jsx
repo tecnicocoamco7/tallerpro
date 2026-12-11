@@ -47,8 +47,9 @@ const TIPOS_MANT = [
 // ── VERSIONES ─────────────────────────────────────────────────────────────────
 // Cada vez que hagamos una actualización: subir APP_VERSION y agregar una entrada
 // al principio de CHANGELOG.
-const APP_VERSION = "0.9.2";
+const APP_VERSION = "0.9.3";
 const CHANGELOG = [
+  { v:"0.9.3", fecha:"2026-12-10", cambios:["Los técnicos pueden volver a cambiar el estado de los equipos y a registrar, editar y marcar repuestos prestados (solo el administrador puede borrar)"] },
   { v:"0.9.2", fecha:"2026-12-10", cambios:["Dictado por voz: botón 🎤 en los campos de texto largo y en los comentarios (Chrome o Edge)","Técnicos en solo lectura: no pueden cambiar estados de equipos ni registrar o editar repuestos prestados; sí pueden comentar en sus órdenes"] },
   { v:"0.9.1", fecha:"2026-12-10", cambios:["Perfil del equipo: historial de reportes de DocuWare de esa máquina (fecha, tipo, horómetro, trabajo, causa)","El módulo Mantenimiento ahora se llama Análisis","Permisos: los técnicos ya no ven Clientes, Operatividad, Usuarios ni Actividad; ven Dashboard, Órdenes, Análisis, Llantas, Repuestos prestados y Equipos"] },
   { v:"0.9.0", fecha:"2026-12-10", cambios:["Usuarios: ahora se pueden eliminar definitivamente (además de desactivar)","Navegación: al tocar una serie se abre el perfil del equipo, y desde el equipo se abre el perfil del cliente (y al revés)","Mantenimiento: cargar la frecuencia de preventivo (ej. 250 h) a todos los equipos de un cliente de una vez"] },
@@ -1033,7 +1034,7 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
       </Card>;
     })()}
 
-    {esAdmin&&<Card style={{marginBottom:16}}>
+    <Card style={{marginBottom:16}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
         <SecLabel>Cambiar estado</SecLabel>
         {esAdmin&&<button onClick={()=>setGestorEst(true)} style={{background:"none",border:"1px solid #1e293b",borderRadius:6,color:"#64748b",cursor:"pointer",padding:"3px 8px",fontSize:13}}>⚙</button>}
@@ -1053,7 +1054,7 @@ function PerfilEquipo({ equipoId, onVolver, setModulo }) {
           ⏳ {eq.esperandoRepuestos?"Esperando repuestos (activo)":"Marcar esperando repuestos"}
         </button>
       </div>
-    </Card>}
+    </Card>
 
     <RepuestosDeEquipo equipoId={eq.id}/>
     <HistorialReportes equipo={eq}/>
@@ -2243,7 +2244,7 @@ function PrestamosRepuestos({ setModulo }) {
   const kpi=(l,v,c,s)=><Card style={{padding:"12px 14px"}}><div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b",fontWeight:700,textTransform:"uppercase"}}>{l}</div><div style={{fontFamily:"Syne,sans-serif",fontSize:24,fontWeight:800,color:c}}>{v}</div>{s&&<div style={{fontFamily:"DM Sans,sans-serif",fontSize:10,color:"#64748b"}}>{s}</div>}</Card>;
 
   return <div>
-    <PageHeader title="Repuestos prestados" sub="Piezas que una máquina le prestó a otra y falta reponer" onBack={()=>setModulo("dashboard")} action={esAdmin&&<Btn onClick={()=>setForm(nuevo())}>+ Registrar préstamo</Btn>}/>
+    <PageHeader title="Repuestos prestados" sub="Piezas que una máquina le prestó a otra y falta reponer" onBack={()=>setModulo("dashboard")} action={<Btn onClick={()=>setForm(nuevo())}>+ Registrar préstamo</Btn>}/>
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10,marginBottom:16}}>
       {kpi("Por reponer",abiertos.length,"#ef4444")}
       {kpi("Pendientes de pedir",prestamos.filter(p=>p.estado==="pendiente").length,"#f97316")}
@@ -2278,13 +2279,13 @@ function PrestamosRepuestos({ setModulo }) {
             <div style={{display:"flex",flexDirection:"column",gap:6,alignItems:"flex-end"}}>
               <Badge color={est.color}>{est.label}</Badge>
               <span style={{fontFamily:"DM Sans,sans-serif",fontSize:11,color:p.estado==="repuesta"?"#64748b":dias>30?"#ef4444":dias>14?"#f59e0b":"#94a3b8"}}>{p.estado==="repuesta"?`Tardó ${dias} días`:`${dias} días sin reponer`}</span>
-              {esAdmin&&<div style={{display:"flex",gap:6,flexWrap:"wrap",justifyContent:"flex-end"}}>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap",justifyContent:"flex-end"}}>
                 {p.estado==="pendiente"&&<Btn variant="secondary" sm onClick={()=>setForm({...p,estado:"pedida"})}>Marcar pedida</Btn>}
                 {p.estado!=="repuesta"&&<Btn variant="success" sm onClick={()=>cambiarEstado(p,"repuesta")}>✅ Repuesta</Btn>}
                 {p.estado==="repuesta"&&<Btn variant="secondary" sm onClick={()=>cambiarEstado(p,"pendiente")}>Reabrir</Btn>}
                 <Btn variant="secondary" sm onClick={()=>setForm({...p})}>✏️</Btn>
-                <Btn variant="danger" sm onClick={()=>eliminar(p)}>🗑</Btn>
-              </div>}
+                {esAdmin&&<Btn variant="danger" sm onClick={()=>eliminar(p)}>🗑</Btn>}
+              </div>
             </div>
           </div>
         </Card>;
